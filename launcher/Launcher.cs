@@ -433,6 +433,8 @@ namespace Foxhound
         // DLSS Multi Frame Generation (3x to 6x): GeForce RTX 50 cards.
         public bool Rtx50 { get { return Nvidia && System.Text.RegularExpressions.Regex.IsMatch(Name, @"RTX\s*50\d\d"); } }
         public bool Amd { get { return Name.IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0 || Name.IndexOf("Radeon", StringComparison.OrdinalIgnoreCase) >= 0; } }
+        // RDNA 4 desktop adapters: Radeon RX 9000 series. The detected adapter remains authoritative.
+        public bool Rdna4 { get { return Amd && Regex.IsMatch(Name, @"RX\s*9\d{3}", RegexOptions.IgnoreCase); } }
 
         public static Card Detect()
         {
@@ -531,6 +533,14 @@ namespace Foxhound
         {
             string cardText = card.Gb > 0 ? string.Format("{0}, {1:0.#} GB", card.Name, card.Gb) : "not found";
             return new Opt[] {
+                new Opt("gpu_profile", "GPU optimization profile", false, "auto",
+                    new string[] { "auto", "nvidia", "amd-rdna4" },
+                    new string[] { "Automatic (detect hardware)", "NVIDIA GeForce", "AMD RDNA 4 (Radeon RX 9000)" },
+                    "Selects the tuning profile used while preparing shaders. Auto follows the physical adapter. NVIDIA uses 32-lane host waves; AMD uses the console-compatible 64-lane path. The RDNA 4 choice is intended for Radeon RX 9000 cards such as RX 9060 XT 16 GB. This does not emulate or force another vendor: a mismatched selection falls back to the detected hardware. FSR and DLSS availability is still checked against the real adapter and signed vendor files."),
+                new Opt("ram_profile", "RAM optimization profile", false, "auto",
+                    new string[] { "auto", "16gb" },
+                    new string[] { "Automatic (detect installed RAM)", "16 GB RAM (lower memory footprint)" },
+                    "Auto keeps the existing behavior: PCs with about 16 GB use 1 MiB memory windows and trimmed tails; larger PCs use relative memory-pressure accounting. The 16 GB choice forces the lower-footprint window settings even if Windows reports more RAM. It does not move all RAM to the SSD or replace a correctly sized Windows page file."),
                 new Opt("resolution", "Resolution", false, "1440",
                     new string[] { "1080", "1440", "3440", "4k" },
                     new string[] { "1080p class: Series S profile (lightest)", "1440p: Series X profile (tested)", "3440x1440 ultrawide: Series X profile (one display)", "4K: Series X profile" },
@@ -806,10 +816,12 @@ namespace Foxhound
             // windows went from 3,400 to 2,598 MB and the memory shared with the card from 6.0 to 5.2 GB. Extra
             // switches set below still override these.
             double ramGb = MemoryCheck.RamGb();
-            if (ramGb > 0 && ramGb <= 16.5) { env["VICTORY_WINDOW_KB"] = "1024"; env["VICTORY_WINDOW_TAILS"] = "1"; }
-            // More than 16 GB: memory pressure judged by the PC's own size (measured with 32 GB; a PC with 16 GB
-            // keeps the old rule, as it was not measured there).
-            if (ramGb > 16.5) env["VICTORY_PRESSURE_RELATIVE"] = "1";
+            string ramProfile = s.Get("ram_profile", "auto");
+            bool lowMemoryMode = ramProfile == "16gb" || (ramProfile == "auto" && ramGb > 0 && ramGb <= 16.5);
+            if (lowMemoryMode) { env["VICTORY_WINDOW_KB"] = "1024"; env["VICTORY_WINDOW_TAILS"] = "1"; }
+            // Relative pressure accounting is the measured path for PCs above the 16 GB class; do not combine it
+            // with the forced 16 GB footprint profile.
+            if (ramProfile == "auto" && ramGb > 16.5) env["VICTORY_PRESSURE_RELATIVE"] = "1";
             // Water without its tiled light (the two programs that leave black tiles on NVIDIA).
             if (s.Get("water", "light") == "nopatches") env["VICTORY_WATER_LEAVE_OUT"] = "1";
             // Lossless Scaling (an app the player starts): DLSS Frame Generation off (the DLSS block above sets it only
@@ -1002,6 +1014,8 @@ namespace Foxhound
                 if (height > 0 && height < 1440) notes.Add(string.Format("The monitor is {0} x {1}: the 1440p picture is scaled to it.", width, height));
                 else if (height >= 2160) notes.Add("4K monitor, but under 16 GB of card memory: 1440p, scaled to the monitor.");
             }
+            picks.Add(new KeyValuePair<string, string>("gpu_profile", card.Rdna4 ? "amd-rdna4" : card.Nvidia ? "nvidia" : "auto"));
+            picks.Add(new KeyValuePair<string, string>("ram_profile", "auto"));
             picks.Add(new KeyValuePair<string, string>("resolution", res));
             // DLSS: the scene's size. The processor is the limit on the tested PC, so the sharper modes cost little.
             bool usable = Settings.DlssUsable(store, card);
@@ -1346,6 +1360,12 @@ namespace Foxhound
             string ffxWhy = Settings.FfxProblem(store.Get("fidelityfx_dir", ""));
             if (ffxWhy != null && (o.Key == "fsr" || o.Key == "framegen" && store.Get("framegen", "0") == "fsr"))
                 more += " (FSR is off: " + ffxWhy + ". Set the FidelityFX folder in the launcher window.)";
+            if (o.Key == "gpu_profile")
+            {
+                string selected = store.Get("gpu_profile", "auto");
+                if (selected == "amd-rdna4" && !card.Rdna4) more += " (No Radeon RX 9000 adapter detected; the launcher will use the actual GPU vendor instead.)";
+                else if (selected == "nvidia" && !card.Nvidia) more += " (No NVIDIA adapter detected; the launcher will use the actual GPU vendor instead.)";
+            }
             Hint.Text = o.Hint + more;
         }
 
@@ -2370,9 +2390,13 @@ namespace Foxhound
                     if (got != 0 || D3d12Check.Missing(here)) { PrepareFailed("Microsoft's Direct3D 12 runtime could not be fetched (see get-d3d12.log under Logs).", got == 0 ? 1 : got); return; }
                 }
                 Dictionary<string, string> toolEnv = new Dictionary<string, string>(env, StringComparer.OrdinalIgnoreCase);
-                // The tools cannot ask the card as a run does: NVIDIA and Intel cards run waves of
-                // 32 lanes, AMD cards the console's 64.
-                if (!card.Amd) toolEnv["VICTORY_HOST_WAVE"] = "32";
+                // The tools cannot ask the card as a run does. The selected profile is accepted only when it
+                // agrees with the physical adapter; otherwise the detected adapter remains authoritative.
+                string gpuProfile = store.Get("gpu_profile", "auto");
+                bool amdProfile = card.Amd && (gpuProfile == "auto" || gpuProfile == "amd-rdna4");
+                bool nvidiaProfile = card.Nvidia && (gpuProfile == "auto" || gpuProfile == "nvidia");
+                if (amdProfile || card.Amd) toolEnv["VICTORY_HOST_WAVE"] = "64";
+                else if (nvidiaProfile || !card.Amd) toolEnv["VICTORY_HOST_WAVE"] = "32";
                 // The shader tools load the same title profile as the run, from this executable.
                 toolEnv["VICTORY_TITLE_EXE"] = exe;
                 FileInfo layer = new FileInfo(Victory);
