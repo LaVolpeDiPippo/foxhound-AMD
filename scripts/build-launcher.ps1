@@ -4,7 +4,7 @@
 #   .\scripts\build-launcher.ps1 -Package     also builds victory.exe (profile dist: one optimized unit, x86-64-v3; without this PC's paths in it)
 #                                             and puts both, a README.txt and the licence into
 #                                             target\foxhound-windows-x64 and its .zip
-param([switch]$Package)
+param([switch]$Package, [switch]$SkipFidelityFX)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -40,6 +40,16 @@ if ($Package) {
     # Windows-10-Patch: the Agility SDK runtime beside victory.exe (see apps\victory\src\agility.rs)
     $agility = Join-Path $repo 'agility\D3D12'
     if (Test-Path $agility) { Copy-Item -Recurse $agility $dir }
+
+    # Package the official AMD FidelityFX DX12 providers so FSR is ready on first launch.
+    # The installer pins SDK 2.4.0, verifies AMD Authenticode signatures and includes the SDK notices.
+    # Use -SkipFidelityFX only when an offline/minimal package is specifically wanted.
+    if (-not $SkipFidelityFX) {
+        $ffx = Join-Path $dir 'fidelityfx'
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'install-fidelityfx.ps1') -Destination $ffx
+        if ($LASTEXITCODE -ne 0) { throw 'AMD FidelityFX setup failed; the package was not created.' }
+    }
+
     $zip = "$dir.zip"
     Remove-Item $zip -ErrorAction SilentlyContinue
     Compress-Archive -Path (Join-Path $dir '*') -DestinationPath $zip
