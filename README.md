@@ -53,12 +53,15 @@ No tools and no build: about 10 minutes.
    `streamline-sdk-v2.14.16.zip` from <https://github.com/NVIDIA-RTX/Streamline/releases>, unpack it anywhere, and in
    the launcher press the button in the **Streamline folder** row and choose the unpacked folder (or its `bin\x64`).
    A folder named `streamline` beside `Foxhound.exe` is found without asking. Until then DLSS is greyed out.
-5. **For FSR (any card):** download AMD's [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases)
-   (2.x), unpack it anywhere, and in the launcher press the button in the **FidelityFX folder** row and choose the
-   unpacked SDK folder. A folder named `fidelityfx` beside `Foxhound.exe` is found without asking. The DLLs used are
-   AMD's signed `amd_fidelityfx_upscaler_dx12.dll` (FSR upscaling), `amd_fidelityfx_loader_dx12.dll` and
-   `amd_fidelityfx_framegeneration_dx12.dll` (FSR frame generation). Without the launcher, put them in a folder named
-   `fidelityfx` beside `victory.exe`, or name their folder in `VICTORY_FIDELITYFX_DIR`.
+5. **For FSR (any card):** the release bundle made with `scripts\\build-launcher.ps1 -Package` includes the
+   official AMD FidelityFX SDK 2.4.0 DX12 DLLs in `fidelityfx`; the build script downloads them from AMD's
+   GPUOpen repository and verifies their Authenticode signatures. The launcher finds this folder automatically.
+   If you built only the runtime, or used `-SkipFidelityFX`, download AMD's
+   [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases) (2.x), unpack it, and
+   choose the folder in the launcher's **FidelityFX folder** row. The DLLs are AMD's signed
+   `amd_fidelityfx_upscaler_dx12.dll` (FSR upscaling), `amd_fidelityfx_loader_dx12.dll` and
+   `amd_fidelityfx_framegeneration_dx12.dll` (FSR frame generation). Without the launcher, put them in a folder
+   named `fidelityfx` beside `victory.exe`, or name their folder in `VICTORY_FIDELITYFX_DIR`.
 6. **Load your title profile** (see *Title profiles*): press **Load title profile…** and choose its `profile.toml`.
 7. **Choose your settings** (see *Recommended settings* and *Upscaling and frame generation*) and press **Play**.
    The **Ray tracing** row is Off by default; *Software* is experimental, costs frame rate, and re-prepares shaders
