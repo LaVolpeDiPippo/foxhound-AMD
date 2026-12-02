@@ -37,6 +37,10 @@ that need a profile off, and the log says so. Measurements and known faults: [do
 | CPU | x64 with AVX2. Both the processor and the card set the frame rate: the layer prepares each frame's work on the processor, and the card has to draw it |
 | Disk | an SSD, and about **10 GB free** for the caches (translated shaders and compiled pipelines; the launcher's "Cache folder" row moves them) |
 
+## Build from source
+
+To compile Foxhound yourself on Windows, see the step-by-step [Windows build guide](docs/BUILDING-WINDOWS.md). The short version is `.\scripts\build-launcher.ps1 -Package` from a Visual Studio 2022 Developer PowerShell; it creates `target\foxhound-windows-x64.zip`. A GitHub Actions workflow also builds the Windows x64 package on pushes and pull requests, and publishes the ZIP as a GitHub Release when a `v*` tag is pushed. Build artifacts from non-release runs are available in the workflow run's **Artifacts** section.
+
 ## Quick start
 
 No tools and no build: about 10 minutes.
