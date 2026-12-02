@@ -1,0 +1,51 @@
+name: Windows build and release
+
+on:
+  push:
+    branches: [main, 'feature/**']
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Windows x64 package
+    runs-on: windows-2022
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        run: rustup show
+        shell: pwsh
+
+      - name: Build launcher and complete package
+        run: .\scripts\build-launcher.ps1 -Package
+        shell: powershell
+
+      - name: Calculate SHA-256
+        run: Get-FileHash .\target\foxhound-windows-x64.zip -Algorithm SHA256 | Format-List
+        shell: powershell
+
+      - name: Upload compiled package
+        uses: actions/upload-artifact@v4
+        with:
+          name: foxhound-windows-x64
+          path: target/foxhound-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Foxhound ${{ github.ref_name }}
+          generate_release_notes: true
+          files: target/foxhound-windows-x64.zip
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
