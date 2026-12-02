@@ -1062,7 +1062,15 @@ namespace Foxhound
             picks.Add(new KeyValuePair<string, string>("ambient", "0.8"));
             // v0.8.2 fixed the water's dark blocks: its lighting is on again for everyone.
             picks.Add(new KeyValuePair<string, string>("water", "light"));
-            if (card.Amd) notes.Add("AMD card: no DLSS; set FSR upscaling (FSR 4 where the driver offers it) and, if you like, AMD FSR 3 frame generation (smoother, some artefacts in rain and on edges). Both need AMD's FidelityFX DLLs in the fidelityfx folder.");
+            if (card.Amd)
+            {
+                // Remember the recommended FSR choice even before the user points the launcher at the signed SDK DLLs.
+                // The option remains disabled until the FidelityFX folder is valid.
+                picks.Add(new KeyValuePair<string, string>("fsr", "auto"));
+                notes.Add(Settings.FidelityFxDir(store).Length > 0
+                    ? "AMD card: FSR upscaling is selected (FSR 4 where the driver offers it, otherwise FSR 3.1). Frame Generation stays off until a steady 30 rendered fps is verified."
+                    : "AMD card: FSR upscaling is selected but needs the AMD FidelityFX SDK folder in the launcher. FSR 4 is used where the driver offers it, otherwise FSR 3.1. Frame Generation stays off until a steady 30 rendered fps is verified.");
+            }
             if (generate) notes.Add("Frame rate 30 with Frame Generation: 60 frames a second are shown.");
             if (ram > 0 && ram < 30) notes.Add(string.Format("{0:0} GB of RAM: the tested PC has 32 GB, and the game uses about 48 GB of memory in all. The page file must cover the rest (Play warns when it cannot).", ram));
             if (threads < 12) notes.Add(string.Format("{0} processor threads (tested: 16): the processor is the limit in busy scenes, expect under 30 fps there.", threads));
@@ -2393,10 +2401,10 @@ namespace Foxhound
                 // The tools cannot ask the card as a run does. The selected profile is accepted only when it
                 // agrees with the physical adapter; otherwise the detected adapter remains authoritative.
                 string gpuProfile = store.Get("gpu_profile", "auto");
-                bool amdProfile = card.Amd && (gpuProfile == "auto" || gpuProfile == "amd-rdna4");
-                bool nvidiaProfile = card.Nvidia && (gpuProfile == "auto" || gpuProfile == "nvidia");
-                if (amdProfile || card.Amd) toolEnv["VICTORY_HOST_WAVE"] = "64";
-                else if (nvidiaProfile || !card.Amd) toolEnv["VICTORY_HOST_WAVE"] = "32";
+                bool amdProfile = card.Amd || (!card.Nvidia && gpuProfile == "amd-rdna4");
+                bool nvidiaProfile = card.Nvidia || (!card.Amd && gpuProfile == "nvidia");
+                if (amdProfile) toolEnv["VICTORY_HOST_WAVE"] = "64";
+                else if (nvidiaProfile) toolEnv["VICTORY_HOST_WAVE"] = "32";
                 // The shader tools load the same title profile as the run, from this executable.
                 toolEnv["VICTORY_TITLE_EXE"] = exe;
                 FileInfo layer = new FileInfo(Victory);
