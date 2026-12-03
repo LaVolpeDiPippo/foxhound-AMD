@@ -76,9 +76,10 @@ Use them in one of these ways:
 - Put profile.toml and all its table files beside Foxhound.exe (or in a
   folder inside it, or beside the game's .exe), then press Play or restart
   Foxhound.
-- Or press "Load title profile..." and choose profile.toml (keep
-  bcpack-tables.bin beside it). They are checked against your game and
-  copied to %LOCALAPPDATA%\foxhound\profiles. A copy loaded this way wins
+- Or press "Load title profile..." and choose profile.toml (keep all its
+  table files beside it, including pipelines.bin when the profile names it).
+  They are checked against your game and copied to
+  %LOCALAPPDATA%\foxhound\profiles. A copy loaded this way wins
   over copies elsewhere.
 - A profile*.toml in your Downloads folder or on the desktop is found and
   offered ("Install found profile"). Renamed copies such as

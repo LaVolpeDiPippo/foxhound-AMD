@@ -199,8 +199,9 @@ releases hold none (see [docs/asset-policy.md](docs/asset-policy.md)); a profile
   textures; a `pipelines.bin` table is optional but lets **Getting ready** compile the listed pipelines before the
   first run. Keep each table beside `profile.toml`. A renamed profile download (`profile (1).toml`) is found too.
 - **Loading one:** the launcher's **Load title profile…** button. Choose the `profile.toml`; the layer checks it
-  against your program's executable and installs it, with its table file, under `%LOCALAPPDATA%\foxhound\profiles`.
-  Or put both files beside `Foxhound.exe`, `victory.exe` or the program's `.exe` (or one folder below one of them):
+  against your program's executable and installs it, with all table files it names (including an optional pipeline
+  list), under `%LOCALAPPDATA%\foxhound\profiles`. Or put the profile and all its table files beside
+  `Foxhound.exe`, `victory.exe` or the program's `.exe` (or one folder below one of them):
   they are found there and used as they are. A profile left in Downloads or on the desktop is offered for install.
   The profile row then says **Loaded** and the folder it came from. It also says when the table file is missing,
   when another copy was found and not used, and when the profile was made for another copy of the program's
