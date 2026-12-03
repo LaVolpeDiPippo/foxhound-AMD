@@ -64,14 +64,18 @@ Start
 
 The title profile
 -----------------
-Two files, supplied separately from Foxhound: profile.toml and
-bcpack-tables.bin. They tell Foxhound where the game sets its output size,
-upscaler and frame rate, which of its shaders need fixes, and how to unpack
-its BCPack textures.
+profile.toml and its table files are supplied separately from Foxhound.
+bcpack-tables.bin is needed to decode BCPack textures. A profile may also
+name a pipelines.bin table: that optional list lets "Getting ready" compile
+known pipelines before the first run. Keep every table file beside
+profile.toml. The profile tells Foxhound where the game sets its output size,
+upscaler and frame rate, which shaders need fixes, and how to unpack BCPack
+textures.
 
 Use them in one of these ways:
-- Put both files beside Foxhound.exe (or in a folder inside it, or beside
-  the game's .exe), then press Play or restart Foxhound.
+- Put profile.toml and all its table files beside Foxhound.exe (or in a
+  folder inside it, or beside the game's .exe), then press Play or restart
+  Foxhound.
 - Or press "Load title profile..." and choose profile.toml (keep
   bcpack-tables.bin beside it). They are checked against your game and
   copied to %LOCALAPPDATA%\foxhound\profiles. A copy loaded this way wins
@@ -79,6 +83,12 @@ Use them in one of these ways:
 - A profile*.toml in your Downloads folder or on the desktop is found and
   offered ("Install found profile"). Renamed copies such as
   "profile (1).toml" work.
+
+When profile.toml names a pipelines table, keep that file beside it too.
+On the first "Getting ready" run, Foxhound reads the needed shader containers
+from the game files and compiles the listed pipelines it can resolve. A
+missing pipeline table does not stop the game, but new scenes may compile
+pipelines while playing.
 
 Step 2 then says "Loaded" and from where. When it says something else:
 - "Not loaded": no profile was found. Do one of the above.

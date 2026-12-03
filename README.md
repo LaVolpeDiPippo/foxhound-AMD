@@ -195,8 +195,9 @@ program (where its patches go, which of its shaders play which role, the constan
 is in a **title profile**: a folder with `profile.toml` and the table files it names. This repository and its
 releases hold none (see [docs/asset-policy.md](docs/asset-policy.md)); a profile is obtained separately.
 
-- **What it is:** two files, `profile.toml` and the BCPack table file `bcpack-tables.bin`. **Keep them together.**
-  A renamed download (`profile (1).toml`, `bcpack-tables (1).bin`) is found too.
+- **What it is:** `profile.toml` and its table files. The BCPack table `bcpack-tables.bin` is needed for packed
+  textures; a `pipelines.bin` table is optional but lets **Getting ready** compile the listed pipelines before the
+  first run. Keep each table beside `profile.toml`. A renamed profile download (`profile (1).toml`) is found too.
 - **Loading one:** the launcher's **Load title profile…** button. Choose the `profile.toml`; the layer checks it
   against your program's executable and installs it, with its table file, under `%LOCALAPPDATA%\foxhound\profiles`.
   Or put both files beside `Foxhound.exe`, `victory.exe` or the program's `.exe` (or one folder below one of them):
@@ -423,6 +424,20 @@ You need about 30 minutes and 10 GB of free disk space.
    If PowerShell says running scripts is disabled, allow your own scripts once with
    `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`. `target\foxhound-windows-x64` is what the release's zip
    holds: start `Foxhound.exe` in it.
+
+   To make a **local package for your own copy** with its private title profile and pipeline list, keep
+   `profile.toml`, `bcpack-tables.bin` and the profile-named table files in a folder outside the checkout,
+   then run (the executable path is optional but enables validation before packaging):
+
+   ```powershell
+   .\scripts\build-launcher.ps1 -Package -TitleAssetsDir 'D:\MyFoxhoundProfile' -TitleExe 'D:\MyGame\game.exe'
+   ```
+
+   The script stages these files under `target\foxhound-windows-x64\title-profile` and includes them in the
+   local zip. It checks the profile and all named tables against the executable when `-TitleExe` is supplied.
+   Set `FOXHOUND_TITLE_ASSETS` and `FOXHOUND_TITLE_EXE` instead to avoid repeating the arguments.
+   **Never commit this output or upload it as a public release**: title profiles and their tables are private,
+   game-derived files and are intentionally excluded from this repository.
 
 Without the launcher: `cargo build --release --locked -p victory`, then
 `.\scripts\play-foxhound.ps1 -Exe <the program's folder or .exe>` (`-Dlss off|dlaa|quality|balanced|performance|ultraperformance`,

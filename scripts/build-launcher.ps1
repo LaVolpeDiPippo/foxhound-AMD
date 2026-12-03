@@ -4,8 +4,19 @@
 #   .\scripts\build-launcher.ps1 -Package     also builds victory.exe (profile dist: one optimized unit, x86-64-v3; without this PC's paths in it)
 #                                             and puts both, a README.txt and the licence into
 #                                             target\foxhound-windows-x64 and its .zip
-param([switch]$Package)
+param(
+    [switch]$Package,
+    # Optional private title files. Never committed to this repository or uploaded to Releases.
+    [string]$TitleAssetsDir = $env:FOXHOUND_TITLE_ASSETS,
+    [string]$TitleExe = $env:FOXHOUND_TITLE_EXE
+)
 $ErrorActionPreference = 'Stop'
+if ((-not [string]::IsNullOrWhiteSpace($TitleAssetsDir) -or -not [string]::IsNullOrWhiteSpace($TitleExe)) -and -not $Package) {
+    throw 'TitleAssetsDir/TitleExe are used only with -Package.'
+}
+if (-not [string]::IsNullOrWhiteSpace($TitleExe) -and [string]::IsNullOrWhiteSpace($TitleAssetsDir)) {
+    throw 'Give -TitleAssetsDir together with -TitleExe.'
+}
 $repo = Split-Path $PSScriptRoot -Parent
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path $csc)) { throw "No $csc (the .NET Framework 4 compiler)." }
@@ -37,6 +48,64 @@ if ($Package) {
     Copy-Item (Join-Path $repo 'launcher\README.txt') $dir
     Copy-Item (Join-Path $repo 'LICENSE') $dir
     Copy-Item (Join-Path $repo 'THIRD_PARTY_NOTICES.md') $dir
+
+    # Private title files are staged only in target (never in source control or a public release).
+    # Table filenames come from profile.toml; for the bcpack table the supplied source name is bcpack-tables.bin.
+    if (-not [string]::IsNullOrWhiteSpace($TitleAssetsDir)) {
+        if (-not (Test-Path -LiteralPath $TitleAssetsDir -PathType Container)) {
+            throw "No title-assets folder: $TitleAssetsDir"
+        }
+        $assets = (Resolve-Path -LiteralPath $TitleAssetsDir).Path
+        $profileSource = Join-Path $assets 'profile.toml'
+        if (-not (Test-Path -LiteralPath $profileSource -PathType Leaf)) { throw "Missing $profileSource" }
+        $profileText = Get-Content -LiteralPath $profileSource -Raw
+        $tableFiles = @{}
+        foreach ($match in [regex]::Matches($profileText, '(?ms)^\[\[table\]\]\s*(.*?)(?=^\[\[table\]\]|\z')) {
+            $section = $match.Groups[1].Value
+            $nameMatch = [regex]::Match($section, '(?m)^\s*name\s*=\s*"([^"]+)"')
+            $fileMatch = [regex]::Match($section, '(?m)^\s*file\s*=\s*"([^"]+)"')
+            if ($nameMatch.Success -and $fileMatch.Success) {
+                $tableFiles[$nameMatch.Groups[1].Value] = $fileMatch.Groups[1].Value
+            }
+        }
+        if (-not $tableFiles.ContainsKey('bcpack')) { throw 'profile.toml has no [[table]] named bcpack.' }
+        $profileDir = Join-Path $dir 'title-profile'
+        New-Item -ItemType Directory -Force $profileDir | Out-Null
+        Copy-Item -LiteralPath $profileSource -Destination (Join-Path $profileDir 'profile.toml')
+        foreach ($name in $tableFiles.Keys) {
+            $fileName = $tableFiles[$name]
+            if ([IO.Path]::GetFileName($fileName) -ne $fileName) {
+                throw "A title table must be a filename beside profile.toml: $fileName"
+            }
+            $sourceName = if ($name -eq 'bcpack') { 'bcpack-tables.bin' } else { $fileName }
+            $tableSource = Join-Path $assets $sourceName
+            if (-not (Test-Path -LiteralPath $tableSource -PathType Leaf)) {
+                throw "profile.toml names table '$name' but its file is missing: $tableSource"
+            }
+            Copy-Item -LiteralPath $tableSource -Destination (Join-Path $profileDir $fileName)
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($TitleExe)) {
+            if (-not (Test-Path -LiteralPath $TitleExe -PathType Leaf)) { throw "No title executable: $TitleExe" }
+            $oldProfileDir = $env:VICTORY_TITLE_PROFILE_DIR
+            try {
+                $env:VICTORY_TITLE_PROFILE_DIR = $profileDir
+                $statusLines = @(& $victory title-profile status $TitleExe 2>&1)
+                $statusExit = $LASTEXITCODE
+                $statusLine = ($statusLines | ForEach-Object { "$_" } | Where-Object { $_ -like 'PROFILE *' } | Select-Object -First 1)
+                if ($statusExit -ne 0 -or $statusLine -notmatch '^PROFILE loaded ' -or
+                    $statusLine -notmatch '\| tables=ok(\s|\|)' -or $statusLine -notmatch '\| bcpack=ok(\s|\|)') {
+                    throw "The title profile did not validate against $TitleExe. foxhound said: $statusLine"
+                }
+                Write-Host "validated private title profile: $statusLine"
+            } finally {
+                if ($null -eq $oldProfileDir) { Remove-Item Env:VICTORY_TITLE_PROFILE_DIR -ErrorAction SilentlyContinue }
+                else { $env:VICTORY_TITLE_PROFILE_DIR = $oldProfileDir }
+            }
+        }
+        Write-Host "staged private title assets in $profileDir (local package output only; do not commit or publish it)"
+    }
+
     # Windows-10-Patch: the Agility SDK runtime beside victory.exe (see apps\victory\src\agility.rs)
     $agility = Join-Path $repo 'agility\D3D12'
     if (Test-Path $agility) { Copy-Item -Recurse $agility $dir }
