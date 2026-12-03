@@ -148,13 +148,15 @@ fn fill() {
     let mut want = first();
     let mut said = false;
     loop {
-        // With commit close to running out the store of buffers the CPU maps
-        // is not filled again and is cut to [`SHARED_PRESSURE_FLOOR`], with
-        // commit critically short to none (MiniVI 4c9282361, Androtim,
-        // GPL-3.0, which did so under any "host memory pressure": a 32 GB PC
-        // is under it for all of play; `VICTORY_AHEAD_PRESSURE=0`: never).
+        // Stop refilling and trim this store on either physical/shared-memory
+        // pressure or commit pressure. Waiting for commit pressure alone misses
+        // low-RAM PCs: their page file can leave ample commit while physical RAM
+        // and the DXGI non-local budget are already close to exhaustion.
         let (pressured, critical) = if ahead_pressure() {
-            (crate::residency::commit_close(), crate::residency::critical_commit())
+            (
+                crate::residency::pressured() || crate::residency::commit_close(),
+                crate::residency::critical_commit(),
+            )
         } else {
             (false, false)
         };
@@ -175,7 +177,7 @@ fn fill() {
                         let_go = dropped.len(),
                         kept = len,
                         critical,
-                        "buffers made ahead let go: commit close to running out (VICTORY_AHEAD_PRESSURE=0: kept)"
+                        "buffers made ahead let go: host or commit memory pressure (VICTORY_AHEAD_PRESSURE=0: kept)"
                     );
                 }
             }

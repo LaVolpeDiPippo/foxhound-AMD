@@ -6,6 +6,7 @@ use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORY
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
 static PRESSURED: AtomicBool = AtomicBool::new(false);
+static SHARED_PRESSURED: AtomicBool = AtomicBool::new(false);
 static HEADROOM: AtomicU64 = AtomicU64::new(u64::MAX);
 
 fn memory_status() -> Option<MEMORYSTATUSEX> {
@@ -497,19 +498,59 @@ fn next_pressure(was: bool, physical: u64, commit: u64) -> bool {
     }
 }
 
+/// The DXGI non-local segment is PC memory shared with the GPU. Upload and
+/// write-back resources live there; let existing pressure trims run before
+/// the segment is full. Hysteresis avoids repeatedly entering/leaving as the
+/// budget moves while the game streams a scene.
+fn next_shared_pressure(was: bool, used: u64, budget: u64) -> bool {
+    if budget == 0 {
+        return false;
+    }
+    let enter = budget.saturating_mul(85) / 100;
+    let leave = budget.saturating_mul(75) / 100;
+    if was { used >= leave } else { used >= enter }
+}
+
 /// Called by the once-per-second submission sweep. A failed sample keeps the last good state.
 pub(crate) fn refresh() {
     let Some(status) = memory_status() else { return };
     let (physical, commit) = (status.ullAvailPhys, available_commit(&status));
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
     let was = pressured();
+    // A separate DXGI signal catches a full non-local segment even when Windows
+    // still has a large page-file/commit reserve. Keep the last good sample if
+    // the adapter query is temporarily unavailable.
+    let shared = crate::host::host().and_then(|host| host.video_memory()).map(|m| (m[2], m[3]));
+    let shared_was = SHARED_PRESSURED.load(Ordering::Relaxed);
+    let shared_pressure = shared
+        .map(|(budget, used)| next_shared_pressure(shared_was, used, budget))
+        .unwrap_or(shared_was);
+    if shared.is_some() {
+        SHARED_PRESSURED.store(shared_pressure, Ordering::Relaxed);
+    }
+    if shared_pressure != shared_was {
+        let (budget, used) = shared.unwrap_or((0, 0));
+        if shared_pressure {
+            tracing::warn!(
+                shared_budget_mib = budget >> 20,
+                shared_used_mib = used >> 20,
+                "DXGI shared GPU memory is near its budget: limiting texture prefetch and idle upload storage"
+            );
+        } else {
+            tracing::info!(
+                shared_budget_mib = budget >> 20,
+                shared_used_mib = used >> 20,
+                "DXGI shared GPU memory pressure cleared"
+            );
+        }
+    }
     // (Entered in the last 512 MiB, where the growth is not counted, it is not over right above them.)
     let next = if pressure_relative() {
         next_pressure_relative(was, physical, commit, status.ullTotalPhys, status.ullTotalPageFile)
     } else {
         next_pressure(was, physical, commit)
     };
-    let pressure = next || was && status.ullAvailPageFile < 768 * MIB;
+    let pressure = next || shared_pressure || was && status.ullAvailPageFile < 768 * MIB;
     // Time under pressure, by the clock (calls come at most once a second, and
     // further apart in stalls), said about once a minute: [window start ms,
     // last call ms, ms under pressure in the window].
@@ -551,6 +592,8 @@ pub(crate) fn refresh() {
                 available_commit_mib = commit >> 20,
                 under_commit_limit_mib = status.ullAvailPageFile >> 20,
                 pagefile_growth_mib = commit_growth(&status) >> 20,
+                shared_budget_mib = shared.map_or(0, |(budget, _)| budget >> 20),
+                shared_used_mib = shared.map_or(0, |(_, used)| used >> 20),
                 buffer_mirror_span_mib = crate::shadow::live_span_bytes() >> 20,
                 texture_staging_mib = crate::texture::live_staging_bytes() >> 20,
                 spare_scratch_mib = crate::host::ALIVE[4].load(Ordering::Relaxed) >> 20,
@@ -740,6 +783,16 @@ mod tests {
         assert!(next_pressure(true, 6 * GIB, 5 * GIB));
         assert!(!next_pressure(true, 5 * GIB, 6 * GIB));
         assert!(!next_pressure(false, 4 * GIB, 5 * GIB));
+    }
+
+    #[test]
+    fn shared_segment_pressure_enters_early_and_leaves_with_hysteresis() {
+        let next = super::next_shared_pressure;
+        assert!(!next(false, 84, 100));
+        assert!(next(false, 85, 100));
+        assert!(next(true, 75, 100));
+        assert!(!next(true, 74, 100));
+        assert!(!next(false, 100, 0), "an unavailable/zero budget is not pressure");
     }
 
     #[test]

@@ -129,9 +129,10 @@ start*, step 5). The same profile and memory rules apply. No AMD card has been t
 
 **PCs with 16 GB of RAM:**
 
-- The button picks the Series S profile. The **PC memory** row's *Save PC memory* choice makes the layer's copies
-  of the program's memory smaller (an experiment, off by default; 0.8.3 turned two of its four settings on for every
-  PC with 16 GB, which was never measured as it shipped).
+- The button picks the Series S profile. The **PC memory** row defaults to *Auto*: on PCs with up to 16.5 GB of
+  physical RAM it selects *Save PC memory*, which makes the layer's copies of the program's memory smaller (an
+  experiment; one 16 GB laptop saw the first two settings take the views from 3.4 to 2.6 GB). Choose *Normal* to
+  override Auto, or *Save PC memory* to force it on.
 - The program uses about 48 GB of memory in all (RAM plus page file), so the page file has to cover what RAM does
   not: **a page file of at least 40 GB on an SSD**, or one that Windows manages on a drive with that much room. A
   16 GB player reported that this cured out-of-memory crashes.

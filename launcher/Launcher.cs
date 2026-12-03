@@ -751,10 +751,10 @@ namespace Foxhound
                     new string[] { "auto", "sharp", "ondemand" },
                     new string[] { "Auto (all detail)", "All detail loaded (sharp)", "Detail on demand (experimental)" },
                     "All detail loaded: every texture level the game shows is put on the card. Detail on demand (experimental): large textures the card can split into tiles get their levels as they are needed; every other texture is loaded as with All detail. It saves memory only when the log line \"levels on demand\" counts textures made so; on a full card those textures stay blurry or missing (Series S test at 6 GB). Auto: all detail on every card."),
-                new Opt("Performance", "pc_memory", "PC memory", false, "normal",
-                    new string[] { "normal", "save" },
-                    new string[] { "Normal", "Save PC memory (16 GB PCs, experimental)" },
-                    "For PCs with 16 GB of RAM. The layer's views of the game's memory are made 1 MB apart instead of 4 MB, their unused ends trimmed, and read without a shared lock (VICTORY_WINDOW_KB=1024, WINDOW_TAILS=1, LOOSE_READ=1 and STREAM_BOUND=1). 0.8.3 turned the first two on for every PC with 16 GB or less, which was never measured as it shipped; here they are one choice, and still an experiment. On a 16 GB laptop the first two took the views from 3.4 to 2.6 GB."),
+                new Opt("Performance", "pc_memory", "PC memory", false, "auto",
+                    new string[] { "auto", "normal", "save" },
+                    new string[] { "Auto (save on 16 GB PCs)", "Normal", "Save PC memory (experimental)" },
+                    "Auto selects Save PC memory on PCs with up to 16.5 GB of physical RAM; choose Normal to override it. Save PC memory makes the layer's views of the game's memory 1 MB apart instead of 4 MB, trims their unused ends, and reads without a shared lock (VICTORY_WINDOW_KB=1024, WINDOW_TAILS=1, LOOSE_READ=1 and STREAM_BOUND=1). It is an experiment; one 16 GB laptop saw the first two settings take the views from 3.4 to 2.6 GB."),
                 new Opt("Performance", "priority", "Process priority", true, "normal",
                     new string[] { "normal", "above", "high" },
                     new string[] { "Normal", "Above normal", "High" },
@@ -1176,9 +1176,12 @@ namespace Foxhound
             if (s.Get("pads", "direct") == "windows") env["VICTORY_HID_PADS"] = "0";
             if (s.Get("stats", "off") == "on") env["VICTORY_PANEL"] = "1";
             if (s.Get("fps_counter", "off") == "on") env["VICTORY_FPS_OVERLAY"] = "1";
-            // "Save PC memory": the 16 GB window layout as one set, with the lock-free reads it was meant to go with
-            // (0.8.3 set the first two on every PC with 16 GB or less).
-            if (s.Get("pc_memory", "normal") == "save")
+            // "Auto" uses the smaller window layout on 16 GB-class PCs, where the
+            // launch log shows physical-memory pressure despite generous page-file headroom.
+            string pcMemory = s.Get("pc_memory", "auto");
+            double ramGb = MemoryCheck.RamGb();
+            bool savePcMemory = pcMemory == "save" || (pcMemory == "auto" && ramGb > 0 && ramGb <= 16.5);
+            if (savePcMemory)
             {
                 env["VICTORY_WINDOW_KB"] = "1024"; env["VICTORY_WINDOW_TAILS"] = "1";
                 env["VICTORY_LOOSE_READ"] = "1"; env["VICTORY_STREAM_BOUND"] = "1";
