@@ -50,14 +50,17 @@ if ($Package) {
     Copy-Item (Join-Path $repo 'THIRD_PARTY_NOTICES.md') $dir
 
     # Private title files are staged only in target (never in source control or a public release).
-    # Table filenames come from profile.toml; for the bcpack table the supplied source name is bcpack-tables.bin.
+    # Table filenames come from profile.toml. The BCPack decoder also discovers bcpack-tables.bin by filename;
+    # some title profiles name that same file as a table such as "settings.offset", not "bcpack".
     if (-not [string]::IsNullOrWhiteSpace($TitleAssetsDir)) {
         if (-not (Test-Path -LiteralPath $TitleAssetsDir -PathType Container)) {
             throw "No title-assets folder: $TitleAssetsDir"
         }
         $assets = (Resolve-Path -LiteralPath $TitleAssetsDir).Path
         $profileSource = Join-Path $assets 'profile.toml'
+        $bcpackSource = Join-Path $assets 'bcpack-tables.bin'
         if (-not (Test-Path -LiteralPath $profileSource -PathType Leaf)) { throw "Missing $profileSource" }
+        if (-not (Test-Path -LiteralPath $bcpackSource -PathType Leaf)) { throw "Missing $bcpackSource" }
         $profileText = Get-Content -LiteralPath $profileSource -Raw
         $tableFiles = @{}
         foreach ($match in [regex]::Matches($profileText, '(?ms)^\[\[table\]\]\s*(.*?)(?=^\[\[table\]\]|\z')) {
@@ -68,17 +71,20 @@ if ($Package) {
                 $tableFiles[$nameMatch.Groups[1].Value] = $fileMatch.Groups[1].Value
             }
         }
-        if (-not $tableFiles.ContainsKey('bcpack')) { throw 'profile.toml has no [[table]] named bcpack.' }
         $profileDir = Join-Path $dir 'title-profile'
         New-Item -ItemType Directory -Force $profileDir | Out-Null
         Copy-Item -LiteralPath $profileSource -Destination (Join-Path $profileDir 'profile.toml')
+        # The BCPack fallback looks for bcpack*.bin in profile/game/launcher folders, even when
+        # profile.toml names the same file under another logical table name (e.g. settings.offset).
+        if (-not ($tableFiles.Values -contains 'bcpack-tables.bin')) {
+            Copy-Item -LiteralPath $bcpackSource -Destination (Join-Path $profileDir 'bcpack-tables.bin')
+        }
         foreach ($name in $tableFiles.Keys) {
             $fileName = $tableFiles[$name]
             if ([IO.Path]::GetFileName($fileName) -ne $fileName) {
                 throw "A title table must be a filename beside profile.toml: $fileName"
             }
-            $sourceName = if ($name -eq 'bcpack') { 'bcpack-tables.bin' } else { $fileName }
-            $tableSource = Join-Path $assets $sourceName
+            $tableSource = Join-Path $assets $fileName
             if (-not (Test-Path -LiteralPath $tableSource -PathType Leaf)) {
                 throw "profile.toml names table '$name' but its file is missing: $tableSource"
             }
