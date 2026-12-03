@@ -28,6 +28,10 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Clippy, diagnostics build
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      # Parse the full packaging script and compile the Windows launcher too.
+      - name: Build launcher and check packaging script
+        shell: powershell
+        run: .\scripts\build-launcher.ps1
       # Includes xtask's repository_passes_policy, the asset-policy check.
       - name: Tests
         run: cargo test --workspace --locked

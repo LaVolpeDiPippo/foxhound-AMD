@@ -362,6 +362,29 @@ fn floors_divisor(growth: u64) -> u64 {
 pub(crate) fn allocation_error(error: &windows::core::Error) {
     if error.code() == windows::Win32::Foundation::E_OUTOFMEMORY {
         RETRY_UPLOAD_AT.fetch_max(crate::host::coarse_ms().saturating_add(500), Ordering::Relaxed);
+        // Keep one contemporaneous snapshot: a later one-second memory row can miss
+        // the transient peak that made D3D12 refuse the committed upload resource.
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::Relaxed) {
+            let memory = memory_status().map(|m| [
+                m.ullAvailPhys,
+                m.ullTotalPhys,
+                m.ullAvailPageFile,
+                m.ullTotalPageFile,
+            ]);
+            let video = crate::host::host_made().and_then(|host| host.video_memory());
+            tracing::warn!(
+                physical_free_mib = memory.map_or(0, |m| m[0] >> 20),
+                physical_total_mib = memory.map_or(0, |m| m[1] >> 20),
+                commit_free_mib = memory.map_or(0, |m| m[2] >> 20),
+                commit_limit_mib = memory.map_or(0, |m| m[3] >> 20),
+                gpu_local_budget_mib = video.map_or(0, |m| m[0] >> 20),
+                gpu_local_used_mib = video.map_or(0, |m| m[1] >> 20),
+                gpu_shared_budget_mib = video.map_or(0, |m| m[2] >> 20),
+                gpu_shared_used_mib = video.map_or(0, |m| m[3] >> 20),
+                "first D3D12 E_OUTOFMEMORY allocation failure: contemporaneous host and GPU memory snapshot"
+            );
+        }
     }
 }
 
