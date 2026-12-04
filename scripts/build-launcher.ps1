@@ -11,6 +11,23 @@ param(
     [string]$TitleExe = $env:FOXHOUND_TITLE_EXE
 )
 $ErrorActionPreference = 'Stop'
+
+# Keep the table-section expression in one place and exercise it even on a launcher-only build.
+# This catches malformed expressions before the longer Rust package build starts.
+$tableSectionPattern = '(?ms)^\[\[table\]\]\s*(.*?)(?=^\[\[table\]\]|\z)'
+$tableSectionProbe = @'
+[[table]]
+name = "first"
+file = "first.bin"
+
+[[table]]
+name = "second"
+file = "second.bin"
+'@
+if ([regex]::Matches($tableSectionProbe, $tableSectionPattern).Count -ne 2) {
+    throw 'The title-profile table parser failed its self-test.'
+}
+
 if ((-not [string]::IsNullOrWhiteSpace($TitleAssetsDir) -or -not [string]::IsNullOrWhiteSpace($TitleExe)) -and -not $Package) {
     throw 'TitleAssetsDir/TitleExe are used only with -Package.'
 }
@@ -63,7 +80,7 @@ if ($Package) {
         if (-not (Test-Path -LiteralPath $bcpackSource -PathType Leaf)) { throw "Missing $bcpackSource" }
         $profileText = Get-Content -LiteralPath $profileSource -Raw
         $tableFiles = @{}
-        foreach ($match in [regex]::Matches($profileText, '(?ms)^\[\[table\]\]\s*(.*?)(?=^\[\[table\]\]|\z')) {
+        foreach ($match in [regex]::Matches($profileText, $tableSectionPattern)) {
             $section = $match.Groups[1].Value
             $nameMatch = [regex]::Match($section, '(?m)^\s*name\s*=\s*"([^"]+)"')
             $fileMatch = [regex]::Match($section, '(?m)^\s*file\s*=\s*"([^"]+)"')
