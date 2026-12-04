@@ -488,14 +488,25 @@ pub(crate) fn keep_freed() -> bool {
 
 /// Effective idle timeout (in milliseconds) for system-RAM caches (staging
 /// buffers, loose shadows, and the mapped pipeline library), scaled down
-/// when free physical RAM is low. Never returns less than 2,000 ms.
+/// when free physical RAM is low. Under host or shared-GPU pressure, use the
+/// two-second floor immediately instead of waiting for physical RAM to fall
+/// below 2 GiB (a 16 GB PC otherwise kept these copies for five seconds).
 /// With plenty of it five minutes ([`keep_freed`]).
 pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
     let effective = match (avail_phys, crate::residency::headroom()) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     };
-    ram_idle_for(effective, keep_freed() && !crate::residency::limited_host_ram())
+    ram_idle_with_pressure(
+        effective,
+        keep_freed() && !crate::residency::limited_host_ram(),
+        crate::residency::pressured(),
+    )
+}
+
+fn ram_idle_with_pressure(avail_phys: Option<u64>, keep: bool, pressured: bool) -> u64 {
+    let idle = ram_idle_for(avail_phys, keep);
+    if pressured { idle.min(2_000) } else { idle }
 }
 
 fn ram_idle_for(avail_phys: Option<u64>, keep: bool) -> u64 {
@@ -15489,7 +15500,8 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
 
     #[test]
     fn ram_idle_ms_scales_with_pressure() {
-        let ram_idle_ms = |avail| super::ram_idle_for(avail, false);
+        let ram_idle_ms = |avail| super::ram_idle_with_pressure(avail, false, false);
+        let pressured_idle_ms = |avail| super::ram_idle_with_pressure(avail, false, true);
         assert_eq!(super::ram_idle_for(Some(12 << 30), true), 300_000);
         assert_eq!(super::ram_idle_for(Some((12 << 30) - 1), true), 10_000);
         assert_eq!(super::ram_idle_for(None, true), 10_000);
@@ -15505,6 +15517,11 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         assert_eq!(ram_idle_ms(Some(0)), 2_000);
         // Missing falls back to normal
         assert_eq!(ram_idle_ms(None), 10_000);
+        // An entered pressure state uses the two-second floor immediately,
+        // even while a 16 GB PC still has 2-4 GB physically free.
+        assert_eq!(pressured_idle_ms(Some(3 * gib)), 2_000);
+        assert_eq!(pressured_idle_ms(Some(8 * gib)), 2_000);
+        assert_eq!(pressured_idle_ms(None), 2_000);
     }
 }
 
