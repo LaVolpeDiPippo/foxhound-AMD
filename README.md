@@ -403,6 +403,20 @@ the translator's among them, are in [docs/commands.md](docs/commands.md):
 
 You need about 30 minutes and 10 GB of free disk space.
 
+### One-click build on Windows
+
+From the repository root, double-click `build.bat`. It checks and installs missing Git, Rustup and the Visual Studio 2022 C++ Build Tools workload (including the recommended Windows SDK), installs the Rust toolchain pinned in `rust-toolchain.toml`, then builds the launcher and the portable package. Windows may ask for permission when installing Visual Studio components.
+
+To include your private title profile and its tables in the local package, pass their folder and optionally the game's executable:
+
+```bat
+build.bat "D:\\MyFoxhoundProfile" "D:\\MyGame\\game.exe"
+```
+
+This stages the profile and all its declared tables in `target\\foxhound-windows-x64\\title-profile` and validates them when the game executable is supplied. These files stay local; do not commit or publish them. FSR/DLSS runtime SDKs are separate optional downloads and are not needed to compile Foxhound.
+
+### Manual build setup
+
 1. **Install the tools** (once), in PowerShell:
 
    ```powershell
