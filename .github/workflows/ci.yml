@@ -32,6 +32,17 @@ jobs:
       - name: Build launcher and check packaging script
         shell: powershell
         run: .\scripts\build-launcher.ps1
+      - name: Parse one-click Windows build bootstrap
+        shell: powershell
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD\scripts\build-windows.ps1", [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.Message }
+            exit 1
+          }
+          if (-not (Test-Path .\build.bat)) { throw 'build.bat is missing' }
       # Includes xtask's repository_passes_policy, the asset-policy check.
       - name: Tests
         run: cargo test --workspace --locked
