@@ -25,8 +25,10 @@ What you need
 - Only for DLSS: NVIDIA's Streamline SDK, downloaded by you
   (github.com/NVIDIA-RTX/Streamline, a release .zip; its licence does not let
   it be shipped here).
-- Only for FSR: AMD's FidelityFX SDK 2.x, downloaded by you
-  (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK).
+- Locally built packages made with build.bat include AMD's three signed
+  FidelityFX SDK 2.4.0 DirectX 12 DLLs in the fidelityfx folder. In packages
+  without that folder, download AMD's SDK from
+  github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.
 
 Start
 -----
