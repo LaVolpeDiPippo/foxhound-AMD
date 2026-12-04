@@ -71,11 +71,12 @@ if ($Package) {
                 $tableFiles[$nameMatch.Groups[1].Value] = $fileMatch.Groups[1].Value
             }
         }
-        $profileDir = Join-Path $dir 'title-profile'
-        New-Item -ItemType Directory -Force $profileDir | Out-Null
+        # Keep the private profile files beside Foxhound.exe and victory.exe, matching the
+        # portable package layout. They are copied only into target, never into the repository.
+        $profileDir = $dir
         Copy-Item -LiteralPath $profileSource -Destination (Join-Path $profileDir 'profile.toml')
         # The BCPack fallback looks for bcpack*.bin in profile/game/launcher folders, even when
-        # profile.toml names the same file under another logical table name (e.g. settings.offset).
+        # profile.toml names that same file under another logical table name (e.g. settings.offset).
         if (-not ($tableFiles.Values -contains 'bcpack-tables.bin')) {
             Copy-Item -LiteralPath $bcpackSource -Destination (Join-Path $profileDir 'bcpack-tables.bin')
         }
