@@ -754,7 +754,7 @@ namespace Foxhound
                 new Opt("Performance", "pc_memory", "PC memory", false, "auto",
                     new string[] { "auto", "normal", "save" },
                     new string[] { "Auto (save on 16 GB PCs)", "Normal", "Save PC memory (experimental)" },
-                    "Auto selects Save PC memory on PCs with up to 16.5 GB of physical RAM; choose Normal to override it. Save PC memory makes the layer's views of the game's memory 1 MB apart instead of 4 MB, trims their unused ends, and reads without a shared lock (VICTORY_WINDOW_KB=1024, WINDOW_TAILS=1, LOOSE_READ=1 and STREAM_BOUND=1). It is an experiment; one 16 GB laptop saw the first two settings take the views from 3.4 to 2.6 GB."),
+                    "Auto selects Save PC memory on PCs with up to 16.5 GB of physical RAM; choose Normal to override it. Save PC memory makes the layer's views of the game's memory 1 MB apart instead of 4 MB, trims their unused ends, and reads without a shared lock (VICTORY_WINDOW_KB=1024, WINDOW_TAILS=1, LOOSE_READ=1 and STREAM_BOUND=1). It also backs the game's physical pages with a temporary file, so Windows can reclaim cold pages under RAM pressure, and reduces DirectStorage to 6 workers with a 96 MiB staging floor. This can trade some loading speed for lower RAM peaks and may cause disk activity while paging."),
                 new Opt("Performance", "priority", "Process priority", true, "normal",
                     new string[] { "normal", "above", "high" },
                     new string[] { "Normal", "Above normal", "High" },
@@ -841,7 +841,7 @@ namespace Foxhound
             "VICTORY_AMBIENT_FILTER",
             "VICTORY_FSR_UPSCALE", "VICTORY_FSR_SHARPNESS", "VICTORY_FSR_VERSION", "VICTORY_FSR_FRAMEGEN_VERSION", "VICTORY_FRAMEGEN_MIN_FPS",
             "VICTORY_DSTORAGE_LOG", "VICTORY_DSTORAGE_LOG_MEM_KB", "VICTORY_DSTORAGE_TRACE", "VICTORY_DSTORAGE_WORKERS", "VICTORY_DSTORAGE_PRIORITY",
-            "VICTORY_DSTORAGE_IO", "VICTORY_DSTORAGE_HALF", "VICTORY_DSTORAGE_RETRIES", "VICTORY_DSTORAGE_STAGING_MB", "VICTORY_CARD_ROOM_FOR_TARGETS_MADE_MB", "VICTORY_CARD_ROOM_FOR_TARGETS_AFTER_MB", "VICTORY_WINDOW_KB", "VICTORY_WINDOW_TAILS", "VICTORY_ASK_NEAR", "VICTORY_LIST_UPLOAD_FLOOR", "VICTORY_FILE_BUFFERED", "VICTORY_FIT_BARS", "VICTORY_FIT_AS", "VICTORY_QUERY_COUNT", "VICTORY_WARM_BAD_SKIP", "VICTORY_MARK_KEY",
+            "VICTORY_DSTORAGE_IO", "VICTORY_DSTORAGE_HALF", "VICTORY_DSTORAGE_RETRIES", "VICTORY_DSTORAGE_STAGING_MB", "VICTORY_FILE_PHYSICAL", "VICTORY_CARD_ROOM_FOR_TARGETS_MADE_MB", "VICTORY_CARD_ROOM_FOR_TARGETS_AFTER_MB", "VICTORY_WINDOW_KB", "VICTORY_WINDOW_TAILS", "VICTORY_ASK_NEAR", "VICTORY_LIST_UPLOAD_FLOOR", "VICTORY_FILE_BUFFERED", "VICTORY_FIT_BARS", "VICTORY_FIT_AS", "VICTORY_QUERY_COUNT", "VICTORY_WARM_BAD_SKIP", "VICTORY_MARK_KEY",
             "VICTORY_STALE_TEXTURES", "VICTORY_FLIP_REQUEUE", "VICTORY_TEXTURE_LOOK_MS", "VICTORY_NEUTRAL_ALPHA", "VICTORY_QUERIES",
             "VICTORY_CARD_STEPS_ASIDE",
             "VICTORY_KEEP_SHOWN", "VICTORY_PRESSURE_RELATIVE", "VICTORY_QUEUE_SNAPSHOT", "VICTORY_TEXTURE_STAGE_MS",
@@ -1185,6 +1185,12 @@ namespace Foxhound
             {
                 env["VICTORY_WINDOW_KB"] = "1024"; env["VICTORY_WINDOW_TAILS"] = "1";
                 env["VICTORY_LOOSE_READ"] = "1"; env["VICTORY_STREAM_BOUND"] = "1";
+                // On low-RAM PCs, let Windows page out cold Xbox physical pages instead of pinning
+                // the entire section in the process working set. Lower DirectStorage concurrency
+                // and staging floor to avoid a burst of simultaneous decompression buffers.
+                env["VICTORY_FILE_PHYSICAL"] = "1";
+                env["VICTORY_DSTORAGE_WORKERS"] = "6";
+                env["VICTORY_DSTORAGE_STAGING_MB"] = "96";
             }
             // Water without its tiled light (the two programs that leave black tiles on NVIDIA; named by the profile).
             if (s.Get("water", "light") == "nopatches" && profile.Loaded) env["VICTORY_WATER_LEAVE_OUT"] = "1";
