@@ -967,7 +967,7 @@ mod tests {
     }
 
     #[test]
-    fn bake_prefetch_obeys_memory_caps_but_an_asked_slot_does_not() {
+    fn bake_prefetch_and_burst_obey_memory_caps() {
         assert_eq!(
             super::texture_pass_limit_with_shared_cap(2 * GIB, 64 * MIB, false, true, false, true, 0, 2 * MIB),
             2 * MIB
