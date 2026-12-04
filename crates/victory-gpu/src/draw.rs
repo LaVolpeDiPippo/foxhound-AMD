@@ -3951,27 +3951,22 @@ impl State {
         // pressure (not its critical commit) does not cut the frame's bytes.
         let critical = crate::residency::critical_commit();
         let burst = !required && asked.is_none() && texture_burst_due(pressured, critical);
-        let bytes_at_most = if required || asked.is_some() {
-            bytes_at_most
-        } else if burst {
+        if burst {
             TEXTURE_BURST[0].fetch_add(1, Ordering::Relaxed);
-            // Only the pressure term goes: a smaller PC's guard on live staging stays.
-            crate::residency::prefetch_limit(
-                bytes_at_most.max(per_frame),
-                false,
-                critical,
-                crate::residency::limited_host_ram(),
-                crate::texture::live_staging_bytes(),
-            )
-        } else {
-            crate::residency::prefetch_limit(
-                bytes_at_most,
-                pressured,
-                critical,
-                crate::residency::limited_host_ram(),
-                crate::texture::live_staging_bytes(),
-            )
-        };
+        }
+        // The bake flag grants its larger time/byte allowance only while memory is healthy.
+        // Its bulk queue scan is still speculative; only an individually asked slot can bypass
+        // the cap. Exact bake sources are brought separately by bring_bake_sources below.
+        let bytes_at_most = crate::residency::texture_pass_limit(
+            bytes_at_most,
+            per_frame,
+            asked.is_some(),
+            burst,
+            pressured,
+            critical,
+            crate::residency::limited_host_ram(),
+            crate::texture::live_staging_bytes(),
+        );
         // (And twice the time, the frame's pass cap aside.)
         let span = if burst { span * 2 } else { span };
 
