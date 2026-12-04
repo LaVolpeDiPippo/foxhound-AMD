@@ -545,20 +545,20 @@ fn next_shared_prefetch_cap(was: u64, used: u64, budget: u64) -> u64 {
         return 0;
     }
     let pct = (u128::from(used) * 100 / u128::from(budget)) as u64;
-    match was {
-        2 * MIB if pct >= 85 => 2 * MIB,
-        2 * MIB if pct >= 75 => 4 * MIB,
-        2 * MIB if pct >= 60 => 8 * MIB,
-        4 * MIB if pct >= 90 => 2 * MIB,
-        4 * MIB if pct >= 75 => 4 * MIB,
-        4 * MIB if pct >= 60 => 8 * MIB,
-        8 * MIB if pct >= 90 => 2 * MIB,
-        8 * MIB if pct >= 80 => 4 * MIB,
-        8 * MIB if pct >= 60 => 8 * MIB,
-        0 if pct >= 90 => 2 * MIB,
-        0 if pct >= 80 => 4 * MIB,
-        0 if pct >= 70 => 8 * MIB,
-        _ => 0,
+    if was == 2 * MIB {
+        if pct >= 85 { 2 * MIB } else if pct >= 75 { 4 * MIB } else if pct >= 60 { 8 * MIB } else { 0 }
+    } else if was == 4 * MIB {
+        if pct >= 90 { 2 * MIB } else if pct >= 75 { 4 * MIB } else if pct >= 60 { 8 * MIB } else { 0 }
+    } else if was == 8 * MIB {
+        if pct >= 90 { 2 * MIB } else if pct >= 80 { 4 * MIB } else if pct >= 60 { 8 * MIB } else { 0 }
+    } else if pct >= 90 {
+        2 * MIB
+    } else if pct >= 80 {
+        4 * MIB
+    } else if pct >= 70 {
+        8 * MIB
+    } else {
+        0
     }
 }
 
