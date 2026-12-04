@@ -407,13 +407,19 @@ You need about 30 minutes and 10 GB of free disk space.
 
 From the repository root, double-click `build.bat`. It checks and installs missing Git, Rustup and the Visual Studio 2022 C++ Build Tools workload (including the recommended Windows SDK), installs the Rust toolchain pinned in `rust-toolchain.toml`, then builds the launcher and the portable package. Windows may ask for permission when installing Visual Studio components.
 
-To include your private title profile and its tables in the local package, pass their folder and optionally the game's executable:
+To include your private title profile and every table it declares, you can pass either the folder containing `profile.toml` and its `.bin` files, or the existing `foxhound-windows-x64.zip` package you already have. The game executable is an optional second argument and enables profile validation:
 
 ```bat
 build.bat "D:\MyFoxhoundProfile" "D:\MyGame\game.exe"
 ```
 
-This stages the profile and all its declared tables in `target\foxhound-windows-x64\title-profile` and validates them when the game executable is supplied. These files stay local; do not commit or publish them. FSR/DLSS runtime SDKs are separate optional downloads and are not needed to compile Foxhound.
+Or use the ZIP directly:
+
+```bat
+build.bat "D:\Downloads\foxhound-windows-x64.zip" "D:\MyGame\game.exe"
+```
+
+When no profile path is supplied, the batch checks for `foxhound-windows-x64.zip` beside the checkout and under `target`; otherwise it asks for a folder or ZIP. The profile and all declared tables are placed beside `Foxhound.exe` and `victory.exe` in `target\foxhound-windows-x64`, so the resulting ZIP has the same flat file layout as the supplied package. These game-derived files stay local; do not commit or publish them. FSR/DLSS runtime SDKs are separate optional downloads and are not needed to compile Foxhound.
 
 ### Manual build setup
 
@@ -448,8 +454,9 @@ This stages the profile and all its declared tables in `target\foxhound-windows-
    .\scripts\build-launcher.ps1 -Package -TitleAssetsDir 'D:\MyFoxhoundProfile' -TitleExe 'D:\MyGame\game.exe'
    ```
 
-   The script stages these files under `target\foxhound-windows-x64\title-profile` and includes them in the
-   local zip. It checks the profile and all named tables against the executable when `-TitleExe` is supplied.
+   The script stages these files beside `Foxhound.exe` and `victory.exe` in `target\foxhound-windows-x64`
+   and includes them in the local zip. It checks the profile and all named tables against the executable when
+   `-TitleExe` is supplied. The PowerShell script accepts a folder; the one-click `build.bat` also accepts a ZIP.
    Set `FOXHOUND_TITLE_ASSETS` and `FOXHOUND_TITLE_EXE` instead to avoid repeating the arguments.
    **Never commit this output or upload it as a public release**: title profiles and their tables are private,
    game-derived files and are intentionally excluded from this repository.
