@@ -164,5 +164,5 @@ Write-Host "Cartella: $outputDir"
 Write-Host "Archivio: $outputZip"
 Write-Host 'Il pacchetto e'' portabile: estrailo e avvia Foxhound.exe.'
 if (Test-Path -LiteralPath $outputDir) {
-    Start-Process explorer.exe -ArgumentList @($outputDir)
+    Start-Process explorer.exe -ArgumentList ('"' + $outputDir + '"')
 }
