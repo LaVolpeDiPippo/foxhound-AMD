@@ -20,6 +20,7 @@ if (-not $TitleExe) { $TitleExe = $env:FOXHOUND_TITLE_EXE }
 if ([string]::IsNullOrWhiteSpace($TitleAssetsDir)) {
     $autoCandidates = @(
         (Join-Path $repo 'foxhound-windows-x64.zip'),
+        (Join-Path $env:USERPROFILE 'Downloads\foxhound-windows-x64.zip'),
         (Join-Path $repo 'target\foxhound-windows-x64.zip'),
         (Join-Path $repo 'target\foxhound-windows-x64'),
         (Join-Path $repo 'title-profile')
