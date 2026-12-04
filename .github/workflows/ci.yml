@@ -35,10 +35,11 @@ jobs:
       - name: Parse one-click build and FidelityFX download scripts
         shell: powershell
         run: |
-          foreach ($script in @(".\scripts\build-windows.ps1", ".\scripts\get-fidelityfx.ps1")) {
+          foreach ($script in @("scripts\build-windows.ps1", "scripts\get-fidelityfx.ps1")) {
             $tokens = $null
             $errors = $null
-            [System.Management.Automation.Language.Parser]::ParseFile("$PWD$script", [ref]$tokens, [ref]$errors) | Out-Null
+            $scriptPath = Join-Path $PWD $script
+            [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$errors) | Out-Null
             if ($errors.Count -gt 0) {
               $errors | ForEach-Object { Write-Error ($script + ": " + $_.Message) }
               exit 1
