@@ -11870,6 +11870,9 @@ impl Host {
     }
 
     pub(crate) fn upload_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        if !crate::residency::host_buffer_growth_allowed() {
+            return None;
+        }
         MADE[0].fetch_add(1, Ordering::Relaxed);
         MADE[1].fetch_add(size, Ordering::Relaxed);
         let heap = D3D12_HEAP_PROPERTIES {
@@ -11929,6 +11932,9 @@ impl Host {
     /// back to `COMMON` after each submission). Lets CPU upload fills hit L3
     /// cache instead of bypassing it through write-combined `UPLOAD` memory.
     pub(crate) fn writeback_upload_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        if !crate::residency::host_buffer_growth_allowed() {
+            return None;
+        }
         MADE[0].fetch_add(1, Ordering::Relaxed);
         MADE[1].fetch_add(size, Ordering::Relaxed);
         let heap = D3D12_HEAP_PROPERTIES {
@@ -13916,6 +13922,9 @@ impl Host {
 
     /// [`Host::shared_buffer`], made now.
     pub(crate) fn shared_buffer_now(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        if !crate::residency::host_buffer_growth_allowed() {
+            return None;
+        }
         MADE[2].fetch_add(1, Ordering::Relaxed);
         MADE[3].fetch_add(size, Ordering::Relaxed);
         // Placed in a pooled heap (`VICTORY_BUFFER_POOL=1`).
@@ -13971,6 +13980,7 @@ impl Host {
         match made {
             Ok(()) => Some((buffer?, data.cast())),
             Err(e) => {
+                crate::residency::allocation_error(&e);
                 tracing::warn!(error = %e, size, "no shared buffer");
                 None
             }
