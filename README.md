@@ -446,6 +446,8 @@ When no profile path is supplied, the batch checks for `foxhound-windows-x64.zip
    If PowerShell says running scripts is disabled, allow your own scripts once with
    `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`. `target\foxhound-windows-x64` is what the release's zip
    holds: start `Foxhound.exe` in it.
+   A package build also fetches the three signed AMD DirectX 12 FSR DLLs into `fidelityfx\` and includes AMD's
+   binary redistribution license; it does not put those binaries in the repository.
 
    To make a **local package for your own copy** with its private title profile and pipeline list, keep
    `profile.toml`, `bcpack-tables.bin` and the profile-named table files in a folder outside the checkout,
