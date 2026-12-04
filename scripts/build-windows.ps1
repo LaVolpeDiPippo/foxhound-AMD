@@ -25,7 +25,7 @@ if ([string]::IsNullOrWhiteSpace($TitleAssetsDir)) {
         (Join-Path $repo 'title-profile')
     )
     foreach ($candidate in $autoCandidates) {
-        if (Test-Path -LiteralPath $candidate -PathType Leaf -and [IO.Path]::GetExtension($candidate) -ieq '.zip') {
+        if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and ([IO.Path]::GetExtension($candidate) -ieq '.zip')) {
             $TitleAssetsDir = $candidate
             break
         }
