@@ -776,7 +776,6 @@ fn prefetch_limit_with_shared_cap(
 pub(crate) fn texture_pass_limit(
     bytes: u64,
     per_frame: u64,
-    asked: bool,
     burst: bool,
     pressure: bool,
     critical: bool,
@@ -784,7 +783,7 @@ pub(crate) fn texture_pass_limit(
     staging: u64,
 ) -> u64 {
     texture_pass_limit_with_shared_cap(
-        bytes, per_frame, asked, burst, pressure, critical, limited, staging,
+        bytes, per_frame, burst, pressure, critical, limited, staging,
         shared_prefetch_cap_bytes(),
     )
 }
@@ -792,7 +791,6 @@ pub(crate) fn texture_pass_limit(
 fn texture_pass_limit_with_shared_cap(
     bytes: u64,
     per_frame: u64,
-    asked: bool,
     burst: bool,
     pressure: bool,
     critical: bool,
@@ -800,9 +798,7 @@ fn texture_pass_limit_with_shared_cap(
     staging: u64,
     shared_cap: u64,
 ) -> u64 {
-    if asked {
-        bytes
-    } else if burst {
+    if burst {
         prefetch_limit_with_shared_cap(bytes.max(per_frame), false, critical, limited, staging, shared_cap)
     } else {
         prefetch_limit_with_shared_cap(bytes, pressure, critical, limited, staging, shared_cap)
@@ -973,15 +969,11 @@ mod tests {
     #[test]
     fn bake_prefetch_obeys_memory_caps_but_an_asked_slot_does_not() {
         assert_eq!(
-            super::texture_pass_limit_with_shared_cap(2 * GIB, 64 * MIB, false, false, true, false, true, 0, 2 * MIB),
+            super::texture_pass_limit_with_shared_cap(2 * GIB, 64 * MIB, false, true, false, true, 0, 2 * MIB),
             2 * MIB
         );
         assert_eq!(
-            super::texture_pass_limit_with_shared_cap(2 * GIB, 64 * MIB, true, false, true, false, true, 0, 2 * MIB),
-            2 * GIB
-        );
-        assert_eq!(
-            super::texture_pass_limit_with_shared_cap(2 * GIB, 64 * MIB, false, true, true, false, true, 0, 4 * MIB),
+            super::texture_pass_limit_with_shared_cap(2 * GIB, 64 * MIB, true, false, true, false, 0, 4 * MIB),
             4 * MIB
         );
     }
