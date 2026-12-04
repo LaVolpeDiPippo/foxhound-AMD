@@ -410,10 +410,10 @@ From the repository root, double-click `build.bat`. It checks and installs missi
 To include your private title profile and its tables in the local package, pass their folder and optionally the game's executable:
 
 ```bat
-build.bat "D:\\MyFoxhoundProfile" "D:\\MyGame\\game.exe"
+build.bat "D:\MyFoxhoundProfile" "D:\MyGame\game.exe"
 ```
 
-This stages the profile and all its declared tables in `target\\foxhound-windows-x64\\title-profile` and validates them when the game executable is supplied. These files stay local; do not commit or publish them. FSR/DLSS runtime SDKs are separate optional downloads and are not needed to compile Foxhound.
+This stages the profile and all its declared tables in `target\foxhound-windows-x64\title-profile` and validates them when the game executable is supplied. These files stay local; do not commit or publish them. FSR/DLSS runtime SDKs are separate optional downloads and are not needed to compile Foxhound.
 
 ### Manual build setup
 
