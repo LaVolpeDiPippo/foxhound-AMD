@@ -979,8 +979,12 @@ fn changed_slots(
 /// The title's view heap that shaders of a list without one get their views
 /// from (`draw.rs`, `bind`): the title's structure builder binds root views
 /// only, and the host shows those, and memory by address, through heap slots.
-/// The biggest there is. `VICTORY_LENT_HEAP=0`: none, such a dispatch is
-/// dropped, as before.
+/// Choose the largest shader-visible view heap, making its host mirror lazily
+/// if the title has not bound it yet. Filtering on `host.get()` used to skip
+/// every heap that had only been populated by the game's descriptor writes:
+/// a shader using the synthetic title-memory directory then had no heap for
+/// `memory::ready`, so its draw/dispatch was silently dropped (black output
+/// and incomplete ray-tracing builder passes). `VICTORY_LENT_HEAP=0`: none.
 #[cfg(windows)]
 pub(crate) fn lent_heap() -> Option<usize> {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -988,13 +992,29 @@ pub(crate) fn lent_heap() -> Option<usize> {
         return None;
     }
     let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
-    heaps
+    let mut candidates: Vec<(usize, u32)> = heaps
         .iter()
         // SAFETY: registered heaps are live (removed when dropped).
-        .map(|&(_, _, h)| (h, unsafe { &*(h as *const Heap) }))
-        .filter(|(_, heap)| !heap.samplers() && matches!(heap.host.get(), Some(Some(_))))
-        .max_by_key(|(_, heap)| heap.desc.count)
-        .map(|(h, _)| h)
+        .filter_map(|&(_, _, h)| {
+            let heap = unsafe { &*(h as *const Heap) };
+            (!heap.samplers() && heap.desc.kind == VIEWS_KIND && heap.desc.flags & SHADER_VISIBLE != 0)
+                .then_some((h, heap.desc.count))
+        })
+        .collect();
+    candidates.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+    for (id, count) in candidates {
+        // Unlike inspecting OnceLock::get(), this call also initializes the
+        // mirror and replays descriptor writes queued before its first use.
+        let heap = unsafe { &*(id as *const Heap) };
+        if heap.host().is_some() {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| tracing::info!(descriptors = count, "a shader without a view heap borrows the title's largest view heap; its host mirror was made on demand"));
+            return Some(id);
+        }
+    }
+    static FAILED: std::sync::Once = std::sync::Once::new();
+    FAILED.call_once(|| tracing::warn!(candidates = candidates.len(), "no shader-visible title view heap could be mirrored for a shader that reads title memory by address"));
+    None
 }
 
 /// `f` of the title heap at `heap`, if that heap still exists; it stays
