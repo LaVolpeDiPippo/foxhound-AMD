@@ -54,12 +54,13 @@ No tools and no build: about 10 minutes.
    `streamline-sdk-v2.14.16.zip` from <https://github.com/NVIDIA-RTX/Streamline/releases>, unpack it anywhere, and in
    the launcher press the button in the **Streamline folder** row and choose the unpacked folder (or its `bin\x64`).
    A folder named `streamline` beside `Foxhound.exe` is found without asking. Until then DLSS is greyed out.
-5. **For FSR (any card):** download AMD's [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases)
-   (2.x), unpack it anywhere, and in the launcher press the button in the **FidelityFX folder** row and choose the
-   unpacked SDK folder. A folder named `fidelityfx` beside `Foxhound.exe` is found without asking. The DLLs used are
-   AMD's signed `amd_fidelityfx_upscaler_dx12.dll` (FSR upscaling), `amd_fidelityfx_loader_dx12.dll` and
-   `amd_fidelityfx_framegeneration_dx12.dll` (FSR frame generation). Without the launcher, put them in a folder named
-   `fidelityfx` beside `victory.exe`, or name their folder in `VICTORY_FIDELITYFX_DIR`.
+5. **For FSR (any card):** packages built locally with `build.bat` already contain AMD's three signed DirectX 12 DLLs in
+   `fidelityfx` beside `Foxhound.exe`; the launcher finds the folder automatically. For packages without it (for
+   example, an official release zip), download AMD's [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases),
+   unpack it and choose the folder in the launcher's **FidelityFX folder** row. Foxhound uses
+   `amd_fidelityfx_upscaler_dx12.dll` for upscaling and `amd_fidelityfx_loader_dx12.dll` plus
+   `amd_fidelityfx_framegeneration_dx12.dll` for frame generation. Without the launcher, set
+   `VICTORY_FIDELITYFX_DIR` to the folder containing those DLLs.
 6. **Load the title profile** (see *Title profiles*). It is two files, `profile.toml` and `bcpack-tables.bin`: keep
    them together. Press **Load title profile…** and choose `profile.toml`, or put both files beside `Foxhound.exe`
    or the program's `.exe`, where they are found as they are. The profile row then says **Loaded**. Without it the
@@ -419,7 +420,7 @@ Or use the ZIP directly:
 build.bat "D:\Downloads\foxhound-windows-x64.zip" "D:\MyGame\game.exe"
 ```
 
-When no profile path is supplied, the batch checks for `foxhound-windows-x64.zip` beside the checkout and under `target`; otherwise it asks for a folder or ZIP. The profile and all declared tables are placed beside `Foxhound.exe` and `victory.exe` in `target\foxhound-windows-x64`, so the resulting ZIP has the same flat file layout as the supplied package. These game-derived files stay local; do not commit or publish them. FSR/DLSS runtime SDKs are separate optional downloads and are not needed to compile Foxhound.
+When no profile path is supplied, the batch checks for `foxhound-windows-x64.zip` beside the checkout and under `target`; otherwise it asks for a folder or ZIP. The profile and all declared tables are placed beside `Foxhound.exe` and `victory.exe` in `target\foxhound-windows-x64`, so the resulting ZIP has the same flat file layout as the supplied package. These game-derived files stay local; do not commit or publish them. Every package built this way also gets a `fidelityfx\` folder with AMD's three signed DirectX 12 DLLs for FSR upscaling and frame generation, plus AMD's license. The build downloads them from the official FidelityFX SDK v2.4.0 and verifies their pinned Git blob IDs and Authenticode signatures. DLSS Streamline remains a separately supplied optional runtime; it is not needed to compile Foxhound.
 
 ### Manual build setup
 
