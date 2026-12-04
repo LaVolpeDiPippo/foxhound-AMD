@@ -14,14 +14,75 @@ $cargoBin = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join
 
 if (-not $TitleAssetsDir) { $TitleAssetsDir = $env:FOXHOUND_TITLE_ASSETS }
 if (-not $TitleExe) { $TitleExe = $env:FOXHOUND_TITLE_EXE }
-if ($TitleExe -and -not $TitleAssetsDir) {
-    throw 'TitleExe richiede anche TitleAssetsDir.'
+
+# Reuse an existing local package when one is already beside the checkout or under target.
+# Otherwise ask once: the user can paste a folder path or drag the existing ZIP into this window.
+if ([string]::IsNullOrWhiteSpace($TitleAssetsDir)) {
+    $autoCandidates = @(
+        (Join-Path $repo 'foxhound-windows-x64.zip'),
+        (Join-Path $repo 'target\foxhound-windows-x64.zip'),
+        (Join-Path $repo 'target\foxhound-windows-x64'),
+        (Join-Path $repo 'title-profile')
+    )
+    foreach ($candidate in $autoCandidates) {
+        if (Test-Path -LiteralPath $candidate) {
+            $TitleAssetsDir = $candidate
+            break
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($TitleAssetsDir)) {
+        $entered = Read-Host 'Profilo facoltativo: trascina qui foxhound-windows-x64.zip o una cartella con profile.toml (INVIO per saltare)'
+        if (-not [string]::IsNullOrWhiteSpace($entered)) {
+            $TitleAssetsDir = $entered.Trim().Trim('"')
+        }
+    }
 }
-if ($TitleAssetsDir -and -not (Test-Path -LiteralPath $TitleAssetsDir -PathType Container)) {
-    throw "Cartella degli asset del profilo non trovata: $TitleAssetsDir"
+
+if ($TitleExe -and [string]::IsNullOrWhiteSpace($TitleAssetsDir)) {
+    throw 'TitleExe richiede anche il percorso dello ZIP o della cartella del profilo.'
 }
 if ($TitleExe -and -not (Test-Path -LiteralPath $TitleExe -PathType Leaf)) {
     throw "Eseguibile del gioco non trovato: $TitleExe"
+}
+
+# Accept either a folder with profile.toml or the existing portable ZIP.
+# Extract ZIP input to a temporary directory so the regular packager can validate and stage its tables.
+$tempAssets = $null
+$resolvedTitleAssets = $null
+if (-not [string]::IsNullOrWhiteSpace($TitleAssetsDir)) {
+    if (-not (Test-Path -LiteralPath $TitleAssetsDir)) {
+        throw "Percorso del profilo non trovato: $TitleAssetsDir"
+    }
+    $assetSource = (Resolve-Path -LiteralPath $TitleAssetsDir).Path
+    if (Test-Path -LiteralPath $assetSource -PathType Container) {
+        $assetRoot = $assetSource
+    }
+    elseif ([IO.Path]::GetExtension($assetSource) -ieq '.zip') {
+        $tempAssets = Join-Path $env:TEMP ('foxhound-title-assets-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force $tempAssets | Out-Null
+        try {
+            Expand-Archive -LiteralPath $assetSource -DestinationPath $tempAssets -Force
+        }
+        catch {
+            Remove-Item -LiteralPath $tempAssets -Recurse -Force -ErrorAction SilentlyContinue
+            throw "Impossibile estrarre lo ZIP del profilo: $($_.Exception.Message)"
+        }
+        $assetRoot = $tempAssets
+    }
+    else {
+        throw 'Il primo argomento deve essere una cartella del profilo oppure un file .zip.'
+    }
+
+    $profileFiles = @(Get-ChildItem -LiteralPath $assetRoot -Filter 'profile.toml' -File -Recurse)
+    if ($profileFiles.Count -ne 1) {
+        if ($tempAssets) { Remove-Item -LiteralPath $tempAssets -Recurse -Force -ErrorAction SilentlyContinue }
+        throw "Mi aspettavo un solo profile.toml nello ZIP/cartella, ne ho trovati $($profileFiles.Count)."
+    }
+    $resolvedTitleAssets = Split-Path -Parent $profileFiles[0].FullName
+    if (-not (Test-Path -LiteralPath (Join-Path $resolvedTitleAssets 'bcpack-tables.bin') -PathType Leaf)) {
+        if ($tempAssets) { Remove-Item -LiteralPath $tempAssets -Recurse -Force -ErrorAction SilentlyContinue }
+        throw 'Nel profilo manca bcpack-tables.bin.'
+    }
 }
 if (-not (Test-Path -LiteralPath (Join-Path $repo 'Cargo.toml'))) {
     throw 'Esegui build.bat dalla cartella principale della repository.'
@@ -136,8 +197,8 @@ finally {
 # The existing packaging script is run inside the Visual Studio developer environment
 # so cargo can find cl.exe, link.exe and the Windows SDK libraries.
 $command = 'call "' + $vsDevCmd + '" -no_logo -arch=x64 -host_arch=x64 && powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "' + $buildScript + '" -Package'
-if ($TitleAssetsDir) {
-    $command += ' -TitleAssetsDir "' + $TitleAssetsDir + '"'
+if ($resolvedTitleAssets) {
+    $command += ' -TitleAssetsDir "' + $resolvedTitleAssets + '"'
 }
 if ($TitleExe) {
     $command += ' -TitleExe "' + $TitleExe + '"'
@@ -154,6 +215,9 @@ try {
 }
 finally {
     Pop-Location
+    if ($tempAssets -and (Test-Path -LiteralPath $tempAssets)) {
+        Remove-Item -LiteralPath $tempAssets -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 $outputDir = Join-Path $repo 'target\foxhound-windows-x64'
