@@ -1002,6 +1002,7 @@ pub(crate) fn lent_heap() -> Option<usize> {
         })
         .collect();
     candidates.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+    let candidate_count = candidates.len();
     for (id, count) in candidates {
         // Unlike inspecting OnceLock::get(), this call also initializes the
         // mirror and replays descriptor writes queued before its first use.
@@ -1013,7 +1014,7 @@ pub(crate) fn lent_heap() -> Option<usize> {
         }
     }
     static FAILED: std::sync::Once = std::sync::Once::new();
-    FAILED.call_once(|| tracing::warn!(candidates = candidates.len(), "no shader-visible title view heap could be mirrored for a shader that reads title memory by address"));
+    FAILED.call_once(|| tracing::warn!(candidates = candidate_count, "no shader-visible title view heap could be mirrored for a shader that reads title memory by address"));
     None
 }
 
