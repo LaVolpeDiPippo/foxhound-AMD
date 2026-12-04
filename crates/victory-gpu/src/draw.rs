@@ -3960,7 +3960,6 @@ impl State {
         let bytes_at_most = crate::residency::texture_pass_limit(
             bytes_at_most,
             per_frame,
-            asked.is_some(),
             burst,
             pressured,
             critical,
