@@ -130,6 +130,31 @@ if ($Package) {
         Write-Host "staged private title assets in $profileDir (local package output only; do not commit or publish it)"
     }
 
+    # AMD's signed DirectX 12 FSR upscaling and frame-generation runtimes. The downloader
+    # pins the official FidelityFX SDK v2.4.0 blobs and checks AMD Authenticode signatures.
+    # Keep the download cache outside the package: only the required runtime DLLs and license
+    # are copied into the portable output's fidelityfx folder.
+    $ffxFetcher = Join-Path $repo 'scripts\get-fidelityfx.ps1'
+    if (-not (Test-Path -LiteralPath $ffxFetcher -PathType Leaf)) {
+        throw "Missing FidelityFX downloader: $ffxFetcher"
+    }
+    $ffxCache = Join-Path $repo 'target\cache\amd-fidelityfx-v2.4.0'
+    & $ffxFetcher -Destination $ffxCache
+    $ffxDir = Join-Path $dir 'fidelityfx'
+    New-Item -ItemType Directory -Force $ffxDir | Out-Null
+    Copy-Item -Path (Join-Path $ffxCache '*') -Destination $ffxDir -Recurse -Force
+    foreach ($required in @(
+        'amd_fidelityfx_upscaler_dx12.dll',
+        'amd_fidelityfx_loader_dx12.dll',
+        'amd_fidelityfx_framegeneration_dx12.dll',
+        'AMD-FidelityFX-SDK-LICENSE.md'
+    )) {
+        if (-not (Test-Path -LiteralPath (Join-Path $ffxDir $required) -PathType Leaf)) {
+            throw "The local package is missing fidelityfx\$required"
+        }
+    }
+    Write-Host "staged AMD FidelityFX SDK v2.4.0 in $ffxDir"
+
     # Windows-10-Patch: the Agility SDK runtime beside victory.exe (see apps\victory\src\agility.rs)
     $agility = Join-Path $repo 'agility\D3D12'
     if (Test-Path $agility) { Copy-Item -Recurse $agility $dir }
