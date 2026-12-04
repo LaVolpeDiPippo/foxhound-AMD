@@ -7,6 +7,9 @@ const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
 static PRESSURED: AtomicBool = AtomicBool::new(false);
 static SHARED_PRESSURED: AtomicBool = AtomicBool::new(false);
+// Per-frame texture-upload ceiling while DXGI non-local memory fills: 8 MiB
+// from 70%, 4 MiB from 80%, 2 MiB from 90%; cleared below 60%.
+static SHARED_PREFETCH_CAP_BYTES: AtomicU64 = AtomicU64::new(0);
 static HEADROOM: AtomicU64 = AtomicU64::new(u64::MAX);
 
 fn memory_status() -> Option<MEMORYSTATUSEX> {
@@ -522,16 +525,42 @@ fn next_pressure(was: bool, physical: u64, commit: u64) -> bool {
 }
 
 /// The DXGI non-local segment is PC memory shared with the GPU. Upload and
-/// write-back resources live there; let existing pressure trims run before
-/// the segment is full. Hysteresis avoids repeatedly entering/leaving as the
-/// budget moves while the game streams a scene.
+/// write-back resources live there. Start reclaiming at 70%, not near 100%:
+/// on a 16 GB PC the driver can consume the remaining budget in seconds.
+/// Hysteresis avoids repeatedly entering/leaving as the budget moves.
 fn next_shared_pressure(was: bool, used: u64, budget: u64) -> bool {
     if budget == 0 {
         return false;
     }
-    let enter = budget.saturating_mul(85) / 100;
-    let leave = budget.saturating_mul(75) / 100;
+    let enter = budget.saturating_mul(70) / 100;
+    let leave = budget.saturating_mul(60) / 100;
     if was { used >= leave } else { used >= enter }
+}
+
+/// The texture queue's per-frame ceiling as the non-local segment fills.
+/// Keeping the old cap through the middle band prevents oscillation: the
+/// cap is only released after shared usage falls below 60%.
+fn next_shared_prefetch_cap(was: u64, used: u64, budget: u64) -> u64 {
+    if budget == 0 {
+        return 0;
+    }
+    let pct = (u128::from(used) * 100 / u128::from(budget)) as u64;
+    if pct >= 90 {
+        2 * MIB
+    } else if pct >= 80 {
+        4 * MIB
+    } else if pct >= 70 {
+        8 * MIB
+    } else if pct < 60 {
+        0
+    } else {
+        was
+    }
+}
+
+/// Current shared-memory texture prefetch ceiling, or zero when unrestricted.
+pub(crate) fn shared_prefetch_cap_bytes() -> u64 {
+    SHARED_PREFETCH_CAP_BYTES.load(Ordering::Relaxed)
 }
 
 /// Called by the once-per-second submission sweep. A failed sample keeps the last good state.
@@ -545,11 +574,16 @@ pub(crate) fn refresh() {
     // the adapter query is temporarily unavailable.
     let shared = crate::host::host().and_then(|host| host.video_memory()).map(|m| (m[2], m[3]));
     let shared_was = SHARED_PRESSURED.load(Ordering::Relaxed);
+    let cap_was = shared_prefetch_cap_bytes();
     let shared_pressure = shared
         .map(|(budget, used)| next_shared_pressure(shared_was, used, budget))
         .unwrap_or(shared_was);
+    let shared_cap = shared
+        .map(|(budget, used)| next_shared_prefetch_cap(cap_was, used, budget))
+        .unwrap_or(cap_was);
     if shared.is_some() {
         SHARED_PRESSURED.store(shared_pressure, Ordering::Relaxed);
+        SHARED_PREFETCH_CAP_BYTES.store(shared_cap, Ordering::Relaxed);
     }
     if shared_pressure != shared_was {
         let (budget, used) = shared.unwrap_or((0, 0));
@@ -557,13 +591,30 @@ pub(crate) fn refresh() {
             tracing::warn!(
                 shared_budget_mib = budget >> 20,
                 shared_used_mib = used >> 20,
-                "DXGI shared GPU memory is near its budget: limiting texture prefetch and idle upload storage"
+                "DXGI shared GPU memory pressure: starting early texture and idle-buffer reclamation"
             );
         } else {
             tracing::info!(
                 shared_budget_mib = budget >> 20,
                 shared_used_mib = used >> 20,
                 "DXGI shared GPU memory pressure cleared"
+            );
+        }
+    }
+    if shared_cap != cap_was {
+        let (budget, used) = shared.unwrap_or((0, 0));
+        if shared_cap > 0 {
+            tracing::warn!(
+                shared_budget_mib = budget >> 20,
+                shared_used_mib = used >> 20,
+                texture_prefetch_cap_mib = shared_cap >> 20,
+                "throttling texture uploads to protect DXGI shared GPU memory"
+            );
+        } else {
+            tracing::info!(
+                shared_budget_mib = budget >> 20,
+                shared_used_mib = used >> 20,
+                "DXGI shared GPU memory has room again; texture upload cap removed"
             );
         }
     }
@@ -660,7 +711,23 @@ pub(crate) fn critical_commit() -> bool {
 /// A soft per-frame admission limit. A single texture can cross it. The
 /// queue retains unserved slots so they can be retried on later frames.
 pub(crate) fn prefetch_limit(bytes: u64, pressure: bool, critical: bool, limited: bool, staging: u64) -> u64 {
-    if critical {
+    prefetch_limit_with_shared_cap(bytes, pressure, critical, limited, staging, shared_prefetch_cap_bytes())
+}
+
+fn prefetch_limit_with_shared_cap(
+    bytes: u64,
+    pressure: bool,
+    critical: bool,
+    limited: bool,
+    staging: u64,
+    shared_cap: u64,
+) -> u64 {
+    // Shared GPU memory is distinct from OS commit. Once it is the limiting
+    // resource, the ordinary 64 MiB/ frame host-pressure ceiling is far too
+    // generous: a scene can fill the DXGI budget before the next sweep.
+    if shared_cap > 0 {
+        bytes.min(shared_cap)
+    } else if critical {
         bytes.min(16 << 20)
     } else if pressure && pressure_relative() && !(limited && staging >= GIB) {
         // (Graded: half the budget, not a cliff.)
@@ -811,22 +878,40 @@ mod tests {
     #[test]
     fn shared_segment_pressure_enters_early_and_leaves_with_hysteresis() {
         let next = super::next_shared_pressure;
-        assert!(!next(false, 84, 100));
-        assert!(next(false, 85, 100));
-        assert!(next(true, 75, 100));
-        assert!(!next(true, 74, 100));
+        assert!(!next(false, 69, 100));
+        assert!(next(false, 70, 100));
+        assert!(next(true, 60, 100));
+        assert!(!next(true, 59, 100));
         assert!(!next(false, 100, 0), "an unavailable/zero budget is not pressure");
     }
 
     #[test]
+    fn shared_segment_throttles_texture_prefetch_in_steps() {
+        let next = super::next_shared_prefetch_cap;
+        const MIB: u64 = 1 << 20;
+        assert_eq!(next(0, 69, 100), 0);
+        assert_eq!(next(0, 70, 100), 8 * MIB);
+        assert_eq!(next(8 * MIB, 79, 100), 8 * MIB);
+        assert_eq!(next(8 * MIB, 80, 100), 4 * MIB);
+        assert_eq!(next(4 * MIB, 90, 100), 2 * MIB);
+        assert_eq!(next(2 * MIB, 85, 100), 2 * MIB);
+        assert_eq!(next(2 * MIB, 75, 100), 4 * MIB);
+        assert_eq!(next(4 * MIB, 59, 100), 0);
+        assert_eq!(next(4 * MIB, 100, 0), 0);
+    }
+
+    #[test]
     fn prefetch_respects_existing_budgets_and_resumes_after_recovery() {
-        assert_eq!(prefetch_limit(512 << 20, false, false, true, GIB), 64 << 20);
-        assert_eq!(prefetch_limit(512 << 20, false, false, true, GIB - 1), 512 << 20);
-        assert_eq!(prefetch_limit(512 << 20, false, false, false, 2 * GIB), 512 << 20);
-        assert_eq!(prefetch_limit(0, true, true, false, 0), 0);
-        assert_eq!(prefetch_limit(8 << 20, true, true, false, 0), 8 << 20);
-        assert_eq!(prefetch_limit(512 << 20, true, false, false, 0), 64 << 20);
-        assert_eq!(prefetch_limit(512 << 20, true, true, false, 0), 16 << 20);
-        assert_eq!(prefetch_limit(192 << 20, false, false, false, 0), 192 << 20);
+        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, false, false, true, GIB, 0), 64 << 20);
+        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, false, false, true, GIB - 1, 0), 512 << 20);
+        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, false, false, false, 2 * GIB, 0), 512 << 20);
+        assert_eq!(prefetch_limit_with_shared_cap(0, true, true, false, 0, 0), 0);
+        assert_eq!(prefetch_limit_with_shared_cap(8 << 20, true, true, false, 0, 0), 8 << 20);
+        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, true, false, false, 0, 0), 64 << 20);
+        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, true, true, false, 0, 0), 16 << 20);
+        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, false, false, false, 0, 8 << 20), 8 << 20);
+        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, false, false, false, 0, 4 << 20), 4 << 20);
+        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, false, false, false, 0, 2 << 20), 2 << 20);
+        assert_eq!(prefetch_limit_with_shared_cap(192 << 20, false, false, false, 0, 0), 192 << 20);
     }
 }
