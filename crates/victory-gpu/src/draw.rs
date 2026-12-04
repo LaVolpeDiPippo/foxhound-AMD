@@ -3955,8 +3955,8 @@ impl State {
             TEXTURE_BURST[0].fetch_add(1, Ordering::Relaxed);
         }
         // The bake flag grants its larger time/byte allowance only while memory is healthy.
-        // Its bulk queue scan is still speculative; only an individually asked slot can bypass
-        // the cap. Exact bake sources are brought separately by bring_bake_sources below.
+        // Its bulk queue scan is still speculative and remains under the same memory cap.
+        // Exact bake sources are prepared separately by bring_bake_sources below.
         let bytes_at_most = crate::residency::texture_pass_limit(
             bytes_at_most,
             per_frame,
