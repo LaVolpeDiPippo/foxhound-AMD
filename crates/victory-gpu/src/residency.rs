@@ -11,6 +11,8 @@ static SHARED_PRESSURED: AtomicBool = AtomicBool::new(false);
 // from 70%, 4 MiB from 80%, 2 MiB from 90%; cleared below 60%.
 static SHARED_PREFETCH_CAP_BYTES: AtomicU64 = AtomicU64::new(0);
 static HEADROOM: AtomicU64 = AtomicU64::new(u64::MAX);
+// Last sampled physical RAM headroom: committed host buffers must not consume the title's last GB.
+static AVAILABLE_PHYSICAL: AtomicU64 = AtomicU64::new(u64::MAX);
 
 fn memory_status() -> Option<MEMORYSTATUSEX> {
     // SAFETY: the API initializes the fields of a correctly sized structure.
@@ -364,7 +366,9 @@ fn floors_divisor(growth: u64) -> u64 {
 
 pub(crate) fn allocation_error(error: &windows::core::Error) {
     if error.code() == windows::Win32::Foundation::E_OUTOFMEMORY {
-        RETRY_UPLOAD_AT.fetch_max(crate::host::coarse_ms().saturating_add(500), Ordering::Relaxed);
+        // D3D12 has just refused a committed resource: stop all new committed host-buffer
+        // growth long enough for the driver and Windows to reclaim transient allocations.
+        RETRY_UPLOAD_AT.fetch_max(crate::host::coarse_ms().saturating_add(2000), Ordering::Relaxed);
         // Keep one contemporaneous snapshot: a later one-second memory row can miss
         // the transient peak that made D3D12 refuse the committed upload resource.
         static SAID: AtomicBool = AtomicBool::new(false);
@@ -407,6 +411,18 @@ pub(crate) fn upload_refused() -> bool {
     crate::host::coarse_ms() < RETRY_UPLOAD_AT.load(Ordering::Relaxed)
 }
 
+/// New committed, CPU-visible host buffers are deferred while physical RAM is low.
+/// Existing pooled buffers remain reusable. Sampling here also covers startup before the
+/// once-per-second residency sweep has taken its first sample.
+pub(crate) fn host_buffer_growth_allowed() -> bool {
+    let now = crate::host::coarse_ms();
+    if now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) {
+        return false;
+    }
+    let _ = sample_commit(now);
+    AVAILABLE_PHYSICAL.load(Ordering::Relaxed) >= 768 * MIB
+}
+
 /// What is left to commit with the growth ([`available_commit`], for the
 /// pressure and the caches), what is left under the limit of the moment, and
 /// the growth: sampled at most every 32 ms.
@@ -419,6 +435,7 @@ fn sample_commit(now: u64) -> (u64, u64, u64) {
         && let Some(status) = memory_status()
     {
         AVAILABLE_COMMIT.store(available_commit(&status), Ordering::Relaxed);
+        AVAILABLE_PHYSICAL.store(status.ullAvailPhys, Ordering::Relaxed);
         REAL_COMMIT.store(status.ullAvailPageFile, Ordering::Relaxed);
         COMMIT_GROWTH.store(commit_growth(&status), Ordering::Relaxed);
     }
@@ -445,6 +462,13 @@ fn has_growth_reserve(real: u64, growth: u64, bake: bool) -> bool {
     real >= if bake { 256 * MIB } else { 1024 * MIB } / floors_divisor(growth)
 }
 
+const TEXTURE_PHYSICAL_FLOOR: u64 = 1024 * MIB;
+const BAKE_PHYSICAL_FLOOR: u64 = 768 * MIB;
+
+fn has_texture_physical_reserve(physical: u64, bake: bool) -> bool {
+    physical >= (if bake { BAKE_PHYSICAL_FLOOR } else { TEXTURE_PHYSICAL_FLOOR })
+}
+
 /// Leave commit for game allocations and submissions already in flight while
 /// still letting bindless textures and one-shot material bakes upload.
 pub(crate) fn admit_texture_pass(bake: bool) -> bool {
@@ -453,7 +477,8 @@ pub(crate) fn admit_texture_pass(bake: bool) -> bool {
         return false;
     }
     let (_, real, growth) = sample_commit(now);
-    has_upload_reserve(real, growth, bake)
+    has_texture_physical_reserve(AVAILABLE_PHYSICAL.load(Ordering::Relaxed), bake)
+        && has_upload_reserve(real, growth, bake)
 }
 
 /// Whether the staging allocator may commit a brand-new OS upload buffer
@@ -465,7 +490,8 @@ pub(crate) fn allow_staging_growth(bake: bool) -> bool {
         return false;
     }
     let (_, real, growth) = sample_commit(now);
-    has_growth_reserve(real, growth, bake)
+    has_texture_physical_reserve(AVAILABLE_PHYSICAL.load(Ordering::Relaxed), bake)
+        && has_growth_reserve(real, growth, bake)
 }
 
 /// The budgets of a smaller PC: with 32 GiB of RAM or less, or forced with
@@ -571,6 +597,7 @@ pub(crate) fn shared_prefetch_cap_bytes() -> u64 {
 pub(crate) fn refresh() {
     let Some(status) = memory_status() else { return };
     let (physical, commit) = (status.ullAvailPhys, available_commit(&status));
+    AVAILABLE_PHYSICAL.store(physical, Ordering::Relaxed);
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
     let was = pressured();
     // A separate DXGI signal catches a full non-local segment even when Windows
@@ -743,6 +770,45 @@ fn prefetch_limit_with_shared_cap(
     }
 }
 
+/// Budget for speculative texture scans. Bake warmup gets its larger time/byte allowance
+/// only while memory is healthy; a single slot explicitly requested by a draw remains
+/// exempt because it is needed by that draw now.
+pub(crate) fn texture_pass_limit(
+    bytes: u64,
+    per_frame: u64,
+    asked: bool,
+    burst: bool,
+    pressure: bool,
+    critical: bool,
+    limited: bool,
+    staging: u64,
+) -> u64 {
+    texture_pass_limit_with_shared_cap(
+        bytes, per_frame, asked, burst, pressure, critical, limited, staging,
+        shared_prefetch_cap_bytes(),
+    )
+}
+
+fn texture_pass_limit_with_shared_cap(
+    bytes: u64,
+    per_frame: u64,
+    asked: bool,
+    burst: bool,
+    pressure: bool,
+    critical: bool,
+    limited: bool,
+    staging: u64,
+    shared_cap: u64,
+) -> u64 {
+    if asked {
+        bytes
+    } else if burst {
+        prefetch_limit_with_shared_cap(bytes.max(per_frame), false, critical, limited, staging, shared_cap)
+    } else {
+        prefetch_limit_with_shared_cap(bytes, pressure, critical, limited, staging, shared_cap)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// Allocations are summed by their size, the sizes that hold the most first.
@@ -902,6 +968,31 @@ mod tests {
         assert_eq!(next(2 * MIB, 75, 100), 4 * MIB);
         assert_eq!(next(4 * MIB, 59, 100), 0);
         assert_eq!(next(4 * MIB, 100, 0), 0);
+    }
+
+    #[test]
+    fn bake_prefetch_obeys_memory_caps_but_an_asked_slot_does_not() {
+        assert_eq!(
+            super::texture_pass_limit_with_shared_cap(2 * GIB, 64 * MIB, false, false, true, false, true, 0, 2 * MIB),
+            2 * MIB
+        );
+        assert_eq!(
+            super::texture_pass_limit_with_shared_cap(2 * GIB, 64 * MIB, true, false, true, false, true, 0, 2 * MIB),
+            2 * GIB
+        );
+        assert_eq!(
+            super::texture_pass_limit_with_shared_cap(2 * GIB, 64 * MIB, false, true, true, false, true, 0, 4 * MIB),
+            4 * MIB
+        );
+    }
+
+    #[test]
+    fn texture_growth_keeps_physical_ram_reserve() {
+        assert!(!super::has_texture_physical_reserve(372 * MIB, false));
+        assert!(!super::has_texture_physical_reserve(372 * MIB, true));
+        assert!(!super::has_texture_physical_reserve(767 * MIB, true));
+        assert!(super::has_texture_physical_reserve(768 * MIB, true));
+        assert!(super::has_texture_physical_reserve(1024 * MIB, false));
     }
 
     #[test]
