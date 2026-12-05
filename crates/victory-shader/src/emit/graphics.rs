@@ -125,6 +125,12 @@ pub fn container_with_root(
     ]))
 }
 
+/// Wraps a serialized root signature as an RTS0 part in a DXBC container.
+pub fn root_signature_container(part: &[u8]) -> Vec<u8> {
+    let rts0 = FourCC::RTS0.0;
+    super::container::build(&[(&rts0, part)])
+}
+
 /// Wraps an arbitrary native compiler payload as the `ACCC` part of a
 /// DXBC container. Used by the compute and graphics deserializers to pass
 /// FSPX through the same parser and shader cache as ordinary native programs.
