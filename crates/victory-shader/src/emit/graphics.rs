@@ -125,6 +125,14 @@ pub fn container_with_root(
     ]))
 }
 
+/// Wraps an arbitrary native compiler payload as the `ACCC` part of a
+/// DXBC container. Used by the compute and graphics deserializers to pass
+/// FSPX through the same parser and shader cache as ordinary native programs.
+pub fn accc_container(part: &[u8]) -> Vec<u8> {
+    let accc = FourCC::ACCC.0;
+    super::container::build(&[(&accc, part)])
+}
+
 /// The program of an `FSPG` part.
 pub fn program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
     let (stage, code_len, meta_len) =
