@@ -9542,6 +9542,16 @@ impl<'a> Lower<'a> {
         }))
     }
 
+    /// The table-scoped counterpart of slot_stride: a used-resource entry
+    /// can identify the table range without knowing the per-view stride.
+    fn table_slot_stride(&mut self, src: &Source) -> Result<Option<V>, Why> {
+        let word = self.slot_word(src, true)?;
+        Ok(word.map(|word| {
+            let bits = self.s.m.i32(super::shader::VIEW_STRIDE_BITS);
+            self.s.m.bin(self.cur, Bin::And, word, bits)
+        }))
+    }
+
     /// Whether the typed buffer view `src` names is one of an integer format,
     /// and whether a signed one (`ResourceHeap` or `Table`).
     fn integer_view(&mut self, src: &Source) -> Result<Option<(V, V)>, Why> {
@@ -14050,11 +14060,26 @@ impl<'a> Lower<'a> {
                 }
                 Some(index) => {
                     let stride = used.map_or(0, |u| u.stride);
-                    if stride < 4 || !stride.is_multiple_of(4) {
+                    if stride >= 4 && stride.is_multiple_of(4) {
+                        let h = self.handle(site, src, false, (12 | u, stride))?;
+                        (h, [index, off, iu])
+                    } else if used.is_some_and(|u| {
+                        u.root == RootType::Table && u.stride == 0
+                    }) {
+                        // The table identifies the view range, but some
+                        // profiles leave its static stride unspecified. The
+                        // host keeps the actual per-slot stride alongside the
+                        // table, just as it does for dynamic-resource heaps.
+                        let stride = self
+                            .table_slot_stride(src)?
+                            .ok_or("a structured buffer of unknown stride")?;
+                        let byte = self.s.m.bin(c, Bin::Mul, index, stride);
+                        let byte = self.s.m.bin(c, Bin::Add, byte, off);
+                        let h = self.handle(site, src, false, (11 | u, 0))?;
+                        (h, [byte, iu, iu])
+                    } else {
                         return Err("a structured buffer of unknown stride");
                     }
-                    let h = self.handle(site, src, false, (12 | u, stride))?;
-                    (h, [index, off, iu])
                 }
                 None => (self.handle(site, src, false, (11 | u, 0))?, [off, iu, iu]),
             };
