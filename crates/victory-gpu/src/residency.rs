@@ -739,31 +739,27 @@ pub(crate) fn critical_commit() -> bool {
     now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) || real < 1536 * MIB / floors_divisor(growth)
 }
 
-/// A soft per-frame admission limit. A single texture can cross it. The
-/// queue retains unserved slots so they can be retried on later frames.
-pub(crate) fn prefetch_limit(bytes: u64, pressure: bool, critical: bool, limited: bool, staging: u64) -> u64 {
-    prefetch_limit_with_shared_cap(bytes, pressure, critical, limited, staging, shared_prefetch_cap_bytes())
-}
-
-fn prefetch_limit_with_shared_cap(
-    bytes: u64,
+#[derive(Clone, Copy)]
+struct PrefetchPressure {
     pressure: bool,
     critical: bool,
     limited: bool,
     staging: u64,
     shared_cap: u64,
-) -> u64 {
+}
+
+fn prefetch_limit_with_shared_cap(bytes: u64, p: PrefetchPressure) -> u64 {
     // Shared GPU memory is distinct from OS commit. Once it is the limiting
     // resource, the ordinary 64 MiB/ frame host-pressure ceiling is far too
     // generous: a scene can fill the DXGI budget before the next sweep.
-    if shared_cap > 0 {
-        bytes.min(shared_cap)
-    } else if critical {
+    if p.shared_cap > 0 {
+        bytes.min(p.shared_cap)
+    } else if p.critical {
         bytes.min(16 << 20)
-    } else if pressure && pressure_relative() && !(limited && staging >= GIB) {
+    } else if p.pressure && pressure_relative() && !(p.limited && p.staging >= GIB) {
         // (Graded: half the budget, not a cliff.)
         bytes / 2
-    } else if pressure || (limited && staging >= GIB) {
+    } else if p.pressure || (p.limited && p.staging >= GIB) {
         bytes.min(64 << 20)
     } else {
         bytes
@@ -783,8 +779,16 @@ pub(crate) fn texture_pass_limit(
     staging: u64,
 ) -> u64 {
     texture_pass_limit_with_shared_cap(
-        bytes, per_frame, burst, pressure, critical, limited, staging,
-        shared_prefetch_cap_bytes(),
+        bytes,
+        per_frame,
+        burst,
+        PrefetchPressure {
+            pressure,
+            critical,
+            limited,
+            staging,
+            shared_cap: shared_prefetch_cap_bytes(),
+        },
     )
 }
 
@@ -792,16 +796,15 @@ fn texture_pass_limit_with_shared_cap(
     bytes: u64,
     per_frame: u64,
     burst: bool,
-    pressure: bool,
-    critical: bool,
-    limited: bool,
-    staging: u64,
-    shared_cap: u64,
+    pressure: PrefetchPressure,
 ) -> u64 {
     if burst {
-        prefetch_limit_with_shared_cap(bytes.max(per_frame), false, critical, limited, staging, shared_cap)
+        prefetch_limit_with_shared_cap(
+            bytes.max(per_frame),
+            PrefetchPressure { pressure: false, ..pressure },
+        )
     } else {
-        prefetch_limit_with_shared_cap(bytes, pressure, critical, limited, staging, shared_cap)
+        prefetch_limit_with_shared_cap(bytes, pressure)
     }
 }
 
@@ -969,11 +972,17 @@ mod tests {
     #[test]
     fn bake_prefetch_and_burst_obey_memory_caps() {
         assert_eq!(
-            super::texture_pass_limit_with_shared_cap(2 * GIB, 64 * MIB, false, true, false, true, 0, 2 * MIB),
+            super::texture_pass_limit_with_shared_cap(
+                2 * GIB, 64 * MIB, false,
+                super::PrefetchPressure { pressure: true, critical: false, limited: true, staging: 0, shared_cap: 2 * MIB },
+            ),
             2 * MIB
         );
         assert_eq!(
-            super::texture_pass_limit_with_shared_cap(2 * GIB, 64 * MIB, true, false, true, false, 0, 4 * MIB),
+            super::texture_pass_limit_with_shared_cap(
+                2 * GIB, 64 * MIB, true,
+                super::PrefetchPressure { pressure: true, critical: false, limited: true, staging: 0, shared_cap: 4 * MIB },
+            ),
             4 * MIB
         );
     }
@@ -989,16 +998,17 @@ mod tests {
 
     #[test]
     fn prefetch_respects_existing_budgets_and_resumes_after_recovery() {
-        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, false, false, true, GIB, 0), 64 << 20);
-        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, false, false, true, GIB - 1, 0), 512 << 20);
-        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, false, false, false, 2 * GIB, 0), 512 << 20);
-        assert_eq!(prefetch_limit_with_shared_cap(0, true, true, false, 0, 0), 0);
-        assert_eq!(prefetch_limit_with_shared_cap(8 << 20, true, true, false, 0, 0), 8 << 20);
-        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, true, false, false, 0, 0), 64 << 20);
-        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, true, true, false, 0, 0), 16 << 20);
-        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, false, false, false, 0, 8 << 20), 8 << 20);
-        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, false, false, false, 0, 4 << 20), 4 << 20);
-        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, false, false, false, 0, 2 << 20), 2 << 20);
-        assert_eq!(prefetch_limit_with_shared_cap(192 << 20, false, false, false, 0, 0), 192 << 20);
+        let p = |pressure, critical, limited, staging, shared_cap| super::PrefetchPressure { pressure, critical, limited, staging, shared_cap };
+        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, p(false, false, true, GIB, 0)), 64 << 20);
+        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, p(false, false, true, GIB - 1, 0)), 512 << 20);
+        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, p(false, false, false, 2 * GIB, 0)), 512 << 20);
+        assert_eq!(prefetch_limit_with_shared_cap(0, p(true, true, false, 0, 0)), 0);
+        assert_eq!(prefetch_limit_with_shared_cap(8 << 20, p(true, true, false, 0, 0)), 8 << 20);
+        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, p(true, false, false, 0, 0)), 64 << 20);
+        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, p(true, true, false, 0, 0)), 16 << 20);
+        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, p(false, false, false, 0, 8 << 20)), 8 << 20);
+        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, p(false, false, false, 0, 4 << 20)), 4 << 20);
+        assert_eq!(prefetch_limit_with_shared_cap(512 << 20, p(false, false, false, 0, 2 << 20)), 2 << 20);
+        assert_eq!(prefetch_limit_with_shared_cap(192 << 20, p(false, false, false, 0, 0)), 192 << 20);
     }
 }
