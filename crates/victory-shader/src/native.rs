@@ -127,6 +127,11 @@ const FSPX_HEADER: usize = 0x10;
 const FSPX_PACKET: u32 = 0;
 const FSPX_CODE: u32 = 6;
 const FSPX_METADATA: u32 = 7;
+/// Host-added FSPX entry carrying the exact serialized root signature used
+/// to create a console compute pipeline.
+pub const FSPX_ROOT_SIGNATURE: u32 = u32::from_le_bytes(*b"RTS0");
+const ROOT_RESOURCE_HEAP_INDEXED: u32 = 0x400;
+const ROOT_SAMPLER_HEAP_INDEXED: u32 = 0x800;
 const PACKET_THREADS: usize = 0x0c;
 const PACKET_FLAGS: usize = 0x12;
 const PACKET_WAVE32: u16 = 1 << 4;
@@ -487,20 +492,27 @@ pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
     if count > MAX_XDAT_ENTRIES {
         return Err(Malformed("implausible FSPX entry count"));
     }
-    let entry = |kind: u32| -> Result<&[u8], ShaderError> {
+    let total = u32_at(part, 12)? as usize;
+    if total > part.len() || total < FSPX_HEADER + count * 16 {
+        return Err(Malformed("FSPX container size disagrees"));
+    }
+    let find = |kind: u32| -> Result<Option<&[u8]>, ShaderError> {
         for i in 0..count {
             let at = FSPX_HEADER + 16 * i;
             if u32_at(part, at)? == kind {
                 let (offset, size) = (u32_at(part, at + 4)?, u32_at(part, at + 8)?);
-                return bytes(part, offset.into(), size.into())
+                return bytes(&part[..total], offset.into(), size.into())
+                    .map(Some)
                     .ok_or(Malformed("FSPX entry out of bounds"));
             }
         }
-        Err(Malformed("FSPX entry missing"))
+        Ok(None)
     };
+    let entry = |kind: u32| find(kind)?.ok_or(Malformed("FSPX entry missing"));
     let packet = entry(FSPX_PACKET)?;
     let code = entry(FSPX_CODE)?;
     let meta = entry(FSPX_METADATA)?;
+    let roots = find(FSPX_ROOT_SIGNATURE)?;
     if u32_at(meta, 8)? as usize * 4 != code.len() {
         return Err(Malformed("FSPX code size disagrees"));
     }
@@ -543,6 +555,9 @@ pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
         let sgprs = match root {
             RootType::Table => 1,
             RootType::Descriptor => 2,
+            RootType::Constants => root_constant_counts(roots.unwrap_or_default())
+                .and_then(|counts| counts.get(usize::from(u.slot)).copied().flatten())
+                .ok_or(Malformed("FSPX root signature does not size a constant parameter"))?,
             // The code holds its words; no user data.
             RootType::ImmediateSampler => 0,
             _ => return Err(Malformed("an FSPX resource of an unknown root type")),
@@ -559,6 +574,42 @@ pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
         }
         used.push(u);
     }
+    let rsrc2 = u32_at(packet, PACKET_RSRC2)?;
+    let user_sgprs = (rsrc2 >> 1 & 0x1f) as u8;
+    if roots.is_none() {
+        expand_constants(&mut layout);
+        constants_to_the_end(&mut layout, user_sgprs);
+    }
+    if let Some(root_blob) = roots {
+        if let (Some(flags), Some(params_end)) = (root_signature_flags(root_blob), root_signature_dwords(root_blob)) {
+            let kinds = [
+                (ROOT_RESOURCE_HEAP_INDEXED, RootType::ResourceHeap, 252u8),
+                (ROOT_SAMPLER_HEAP_INDEXED, RootType::SamplerHeap, 254u8),
+            ];
+            let selected: Vec<_> = kinds.into_iter().filter(|(flag, _, _)| flags & flag != 0).collect();
+            if params_end.checked_add(selected.len() as u32) == Some(u32::from(user_sgprs)) {
+                let occupied = |d: u8| layout.iter().any(|p| {
+                    let d = u32::from(d);
+                    d >= u32::from(p.user_data) && d < u32::from(p.user_data) + p.sgprs
+                });
+                if selected.iter().all(|( _, _, _)| !occupied((params_end) as u8 + selected.iter().position(|v| v.2 == *v.2).unwrap_or(0) as u8)) {
+                    for (i, (_, root, slot)) in selected.into_iter().enumerate() {
+                        let user_data = u8::try_from(params_end + i as u32).map_err(|_| Malformed("FSPX heap user-data index out of bounds"))?;
+                        if !occupied(user_data) {
+                            layout.push(RootParam {
+                                root,
+                                table_offset_dwords: 0,
+                                sgprs: 1,
+                                base_register: 0,
+                                user_data,
+                                slot,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
     Ok(NativeProgram {
         stage: HwStage::Cs,
         wave64,
@@ -566,11 +617,94 @@ pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
         layout,
         used,
         io: StageIo::Cs(ComputeIo {
-            rsrc2: u32_at(packet, PACKET_RSRC2)?,
+            rsrc2,
             threads: [threads(0)?, threads(1)?, threads(2)?],
         }),
         code: code.to_vec(),
     })
+}
+
+/// Returns the RTS0 bytes from either a bare root-signature blob or the
+/// RTS0 part of the DXBC blob stored by this layer.
+fn root_signature_data(blob: &[u8]) -> Option<&[u8]> {
+    let data = if blob.starts_with(b"DXBC") {
+        crate::Container::parse(blob).ok()?.part(crate::FourCC::RTS0)?.data
+    } else {
+        blob
+    };
+    let version = u32_at(data, 0).ok()?;
+    (1..=3).contains(&version).then_some(data)
+}
+
+/// The root signature's parameter dword counts and optional constant sizes,
+/// in root-parameter slot order.
+fn root_signature_parameters(blob: &[u8]) -> Option<(u32, Vec<Option<u32>>)> {
+    let data = root_signature_data(blob)?;
+    let count = u32_at(data, 4).ok()?.min(256) as usize;
+    let offset = usize::try_from(u32_at(data, 8).ok()?).ok()?;
+    let mut total = 0u32;
+    let mut constants = Vec::with_capacity(count);
+    for i in 0..count {
+        let at = offset.checked_add(12usize.checked_mul(i)?)?;
+        let kind = u32_at(data, at).ok()?;
+        let body = usize::try_from(u32_at(data, at + 8).ok()?).ok()?;
+        let (dwords, constant) = match kind {
+            0 => (1, None), // descriptor table
+            1 => {
+                let n = u32_at(data, body.checked_add(8)?).ok()?;
+                if !(1..=64).contains(&n) {
+                    return None;
+                }
+                (n, Some(n))
+            }
+            2..=4 => (2, None), // root CBV, SRV or UAV
+            _ => return None,
+        };
+        total = total.checked_add(dwords)?;
+        constants.push(constant);
+    }
+    Some((total, constants))
+}
+
+fn root_signature_flags(blob: &[u8]) -> Option<u32> {
+    u32_at(root_signature_data(blob)?, 20).ok()
+}
+
+fn root_signature_dwords(blob: &[u8]) -> Option<u32> {
+    root_signature_parameters(blob).map(|p| p.0)
+}
+
+fn root_constant_counts(blob: &[u8]) -> Option<Vec<Option<u32>>> {
+    root_signature_parameters(blob).map(|p| p.1)
+}
+
+/// Widen metadata's one-dword guess where the next root parameter proves
+/// that a constants block occupies more than one user SGPR.
+fn expand_constants(layout: &mut [RootParam]) {
+    for i in 0..layout.len() {
+        if layout[i].root != RootType::Constants {
+            continue;
+        }
+        let (slot, start) = (layout[i].slot, layout[i].user_data);
+        if let Some(next) = layout.iter().find(|p| p.slot == slot.wrapping_add(1) && p.user_data > start) {
+            let span = u32::from(next.user_data - start);
+            if span > layout[i].sgprs && span <= 32 {
+                layout[i].sgprs = span;
+            }
+        }
+    }
+}
+
+/// A trailing root-constant block fills the remaining user SGPRs when no
+/// serialized root signature is available (the console stores only its
+/// first dword in FSPX metadata).
+fn constants_to_the_end(layout: &mut [RootParam], user_sgprs: u8) {
+    if let Some(last) = layout.iter_mut().max_by_key(|p| p.user_data)
+        && last.root == RootType::Constants
+        && user_sgprs > last.user_data
+    {
+        last.sgprs = last.sgprs.max(u32::from(user_sgprs - last.user_data));
+    }
 }
 
 fn u16_at(data: &[u8], at: usize) -> Result<u16, ShaderError> {
