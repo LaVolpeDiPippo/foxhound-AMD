@@ -1708,7 +1708,7 @@ mod tests {
         rts0[24..28].copy_from_slice(&1u32.to_le_bytes());
         rts0[32..36].copy_from_slice(&36u32.to_le_bytes());
         rts0[44..48].copy_from_slice(&4u32.to_le_bytes());
-        let root_blob = victory_shader::dxbc::build(&[(victory_shader::FourCC::RTS0, &rts0)]);
+        let root_blob = victory_shader::emit::graphics::root_signature_container(&rts0);
         metadata[0x18] = 0x41;
         metadata[0x18 + 5] = 0; // RootType::Constants
         metadata[0x18 + 21] = 0; // user-data dword 0
