@@ -750,8 +750,10 @@ mod trim {
     fn working_set() -> u64 {
         use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        // SAFETY: PROCESS_MEMORY_COUNTERS is a plain C output structure.
         let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
         counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        // SAFETY: the current-process pseudo handle and sized output buffer are valid.
         unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
         counters.WorkingSetSize as u64
     }
@@ -786,6 +788,7 @@ mod trim {
             use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
             use windows_sys::Win32::System::Threading::GetCurrentProcess;
             let (before, began) = (working_set(), std::time::Instant::now());
+            // SAFETY: the pseudo handle refers to this process; the API only trims its working set.
             let ok = unsafe { K32EmptyWorkingSet(GetCurrentProcess()) } != 0;
             let took_ms = began.elapsed().as_millis() as u64;
             let free = super::memory_status().map_or(physical, |status| status.ullAvailPhys);
