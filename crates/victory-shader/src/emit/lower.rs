@@ -46,11 +46,21 @@ type Why = &'static str;
 /// Enabled components are packed in ascending component order; d16 packs
 /// two of those 16-bit values into each VGPR (low half first).
 fn image_store_data_slot(dmask: u8, component: u8, d16: bool) -> Option<(u8, bool)> {
-    if component >= 4 || dmask & (1 << component) == 0 {
+    if component >= 4 {
         return None;
     }
-    let slot = (dmask & ((1 << component) - 1)).count_ones() as u8;
-    Some((if d16 { slot / 2 } else { slot }, d16 && !slot.is_multiple_of(2)))
+    if d16 {
+        // For d16 stores DMASK is a count of halfwords; bit positions are
+        // ignored. Consecutive channels start at the low half of VDATA.
+        let count = dmask.count_ones() as u8;
+        (component < count).then_some((component / 2, !component.is_multiple_of(2)))
+    } else {
+        if dmask & (1 << component) == 0 {
+            return None;
+        }
+        let slot = (dmask & ((1 << component) - 1)).count_ones() as u8;
+        Some((slot, false))
+    }
 }
 
 /// How an interpolation evaluates an input channel.
@@ -15733,11 +15743,18 @@ mod tests {
             (0..4).map(|c| image_store_data_slot(0b0101, c, false)).collect::<Vec<_>>(),
             [Some((0, false)), None, Some((1, false)), None]
         );
+        // For d16, dmask is only a word count: three selected bits mean
+        // R/G/B packed into v0.low, v0.high and v1.low, irrespective of
+        // which three component bits are set.
         assert_eq!(
             (0..4).map(|c| image_store_data_slot(0b1011, c, true)).collect::<Vec<_>>(),
-            [Some((0, false)), Some((0, true)), None, Some((1, false))]
+            [Some((0, false)), Some((0, true)), Some((1, false)), None]
         );
-        assert_eq!(image_store_data_slot(0b1000, 3, true), Some((0, false)));
+        assert_eq!(
+            image_store_data_slot(0b1000, 0, true),
+            Some((0, false))
+        );
+        assert_eq!(image_store_data_slot(0b1000, 1, true), None);
     }
 
     #[test]
