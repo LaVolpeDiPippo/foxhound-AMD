@@ -289,6 +289,14 @@ struct Mouse {
 /// (raw input, `lifecycle`).
 static MOUSE_MOVED: [std::sync::atomic::AtomicI32; 2] = [const { std::sync::atomic::AtomicI32::new(0) }; 2];
 
+/// A mouse-look velocity is not input forever: after this much time with no
+/// raw relative-motion report, the stick must be exactly at rest.
+const MOUSE_MOTION_TIMEOUT: Duration = Duration::from_millis(60);
+
+fn mouse_motion_expired(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= MOUSE_MOTION_TIMEOUT)
+}
+
 pub(crate) fn mouse_moved(dx: i32, dy: i32) {
     MOUSE_MOVED[0].fetch_add(dx, Ordering::Relaxed);
     MOUSE_MOVED[1].fetch_add(dy, Ordering::Relaxed);
@@ -1411,6 +1419,8 @@ mod host {
         empty_until: [Option<Instant>; PADS],
         /// The mouse's velocity (counts a second) and when it was last read.
         mouse: (f32, f32, Option<Instant>),
+        /// When raw relative motion last arrived; separate from the poll clock.
+        mouse_moved_at: Option<Instant>,
         /// Sony pads on raw HID, in the slots XInput leaves free.
         hid: hid::devices::Pads,
         /// The slots XInput had a pad in at its last look.
@@ -1515,9 +1525,13 @@ mod host {
             let now = Instant::now();
             let dt = self.mouse.2.map_or(0.008, |t| now.duration_since(t).as_secs_f32()).clamp(0.001, 0.1);
             self.mouse.2 = Some(now);
+            if dx != 0 || dy != 0 {
+                self.mouse_moved_at = Some(now);
+            }
             if !focused() {
                 self.mouse.0 = 0.0;
                 self.mouse.1 = 0.0;
+                self.mouse_moved_at = None;
                 return Mouse::default();
             }
             let buttons = [0x01_u8, 0x02, 0x04, 0x05, 0x06]
@@ -1526,6 +1540,16 @@ mod host {
                 .filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0)
                 .collect();
             if !c.mouse {
+                self.mouse.0 = 0.0;
+                self.mouse.1 = 0.0;
+                self.mouse_moved_at = None;
+                return Mouse { buttons, ..Default::default() };
+            }
+            if mouse_motion_expired(self.mouse_moved_at, now) {
+                // In particular, do not let an old downward delta keep
+                // steering the camera after the physical mouse has stopped.
+                self.mouse.0 = 0.0;
+                self.mouse.1 = 0.0;
                 return Mouse { buttons, ..Default::default() };
             }
             // Smoothed over about 25 ms: the title reads the pad once a frame.
@@ -1964,6 +1988,15 @@ mod tests {
         assert_eq!(fallback_with(&[key(0x0D)], &Mouse::default(), &c).buttons, 0);
         let shift = Controls::parse("ls 10");
         assert_eq!(fallback_with(&[key(0xA1)], &Mouse::default(), &shift).buttons, LEFT_STICK);
+    }
+
+    #[test]
+    fn mouse_look_velocity_expires_after_raw_input_stops() {
+        let now = Instant::now();
+        assert!(mouse_motion_expired(None, now));
+        assert!(!mouse_motion_expired(Some(now - Duration::from_millis(20)), now));
+        assert!(mouse_motion_expired(Some(now - Duration::from_millis(60)), now));
+        assert!(mouse_motion_expired(Some(now - Duration::from_millis(250)), now));
     }
 
     #[test]
