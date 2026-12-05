@@ -647,7 +647,49 @@ impl<'a> Tracer<'a> {
         })
     }
 
+    /// Resolve a phi chain only when every path carries the same value,
+    /// including XOR swaps that cancel back to that value.
+    fn one_leaf(&self, v: Value) -> Option<Term> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut todo = vec![v];
+        let mut leaf: Option<Term> = None;
+        while let Some(x) = todo.pop() {
+            if !seen.insert(x) {
+                continue;
+            }
+            if seen.len() > 256 {
+                return None;
+            }
+            if let Some((b, i)) = self.phis[x.0 as usize] {
+                for &a in &self.p.blocks[b].phis[i].args {
+                    match self.xor_cancelled(self.origin(a)) {
+                        Term::Value(y) => todo.push(y),
+                        value => match leaf {
+                            None => leaf = Some(value),
+                            Some(old) if old == value => {}
+                            Some(_) => return None,
+                        },
+                    }
+                }
+                continue;
+            }
+            let value = Term::Value(x);
+            match leaf {
+                None => leaf = Some(value),
+                Some(old) if old == value => {}
+                Some(_) => return None,
+            }
+        }
+        leaf
+    }
+
     fn sum(&self, t: Term) -> Sum {
+        if let Term::Value(v) = t
+            && self.phis[v.0 as usize].is_some()
+            && let Some(one) = self.one_leaf(v)
+        {
+            return self.sum(one);
+        }
         let v = match t {
             Term::Const(c) => {
                 return Sum {
@@ -968,7 +1010,7 @@ impl<'a> Tracer<'a> {
             }
             // A table in the code: the base is the next instruction's offset.
             let high = pc.writes.get(1).map(|w| w.1);
-            if !self.high_half(hi, high) && !high.is_some_and(|h| self.carried(hi, h)) {
+            if !self.high_half(hi, high, Some(base)) && !high.is_some_and(|h| self.carried(hi, h)) {
                 return Err("an address with an untracked high half");
             }
             // A join of paths into tables in the code is the byte in the code
@@ -997,7 +1039,7 @@ impl<'a> Tracer<'a> {
         };
         // shortcut: with a computed term, a high half that adds anything to the
         // base's is taken as the carry of that term (offsets below 4 GB).
-        if !self.high_half(hi, high)
+        if !self.high_half(hi, high, Some(base))
             && !(dynamic.is_some() && high.is_some_and(|h| self.carried(hi, h)))
         {
             return Err("an address with an untracked high half");
@@ -1010,13 +1052,235 @@ impl<'a> Tracer<'a> {
         })
     }
 
-    /// `hi` is `high` (0 for a table), possibly plus a carry.
-    fn high_half(&self, hi: Term, high: Option<Value>) -> bool {
+    /// `hi` is `high` (0 for a table), possibly plus the carry of
+    /// the low-half addition on `base`.
+    fn high_half(&self, hi: Term, high: Option<Value>, base: Option<Value>) -> bool {
+        let hi = match hi {
+            Term::Value(v) if self.phis[v.0 as usize].is_some() => {
+                self.one_leaf(v).unwrap_or(hi)
+            }
+            _ => hi,
+        };
         let want = high.map_or(Term::Const(0), Term::Value);
+        if want == Term::Const(0) && self.is_zero(hi, base) {
+            return true;
+        }
         hi == want
             || matches!(hi, Term::Value(v) if self.sop2(v, &["s_addc_u32"]).is_some_and(
-                |(_, [a, b])| a == want && b == Term::Const(0) || b == want && a == Term::Const(0)
+                |(inst, [a, b])| {
+                    (a == want && b == Term::Const(0) || b == want && a == Term::Const(0))
+                        && (high.is_some() || self.scc_from_base_add(inst, base))
+                }
             ))
+            || matches!(hi, Term::Value(v) if self.plus_scc(v, base).is_some_and(|t| t == want))
+    }
+
+    /// Whether an `s_addc_u32` reads the carry from an `s_add_u32`
+    /// that added to the same low-half base.
+    fn scc_from_base_add(&self, inst: &Inst, base: Option<Value>) -> bool {
+        let Some(base) = base else { return false };
+        let Some(scc_def) = inst.read(Reg::Scc).and_then(|s| self.def(s)) else {
+            return false;
+        };
+        scc_def.name() == "s_add_u32"
+            && scc_def
+                .writes
+                .first()
+                .is_some_and(|w| self.sum(Term::Value(w.1)).base == Some(base))
+    }
+
+    /// Prove that `t` is zero on every path reaching this access, including
+    /// phi chains, XOR cancellation and a single carry from the matching low add.
+    fn is_zero(&self, t: Term, base: Option<Value>) -> bool {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut todo = vec![(t, true, true)];
+        while let Some((t, prune, allow_carry)) = todo.pop() {
+            let v = match self.xor_cancelled(t) {
+                Term::Const(c) => {
+                    if c != 0 {
+                        return false;
+                    }
+                    continue;
+                }
+                Term::Value(v) => v,
+            };
+            if !seen.insert((v, prune, allow_carry)) {
+                continue;
+            }
+            if seen.len() > 256 {
+                return false;
+            }
+            if let Some((b, i)) = self.phis[v.0 as usize] {
+                for (j, &a) in self.p.blocks[b].phis[i].args.iter().enumerate() {
+                    let back = self.p.blocks[b]
+                        .preds
+                        .get(j)
+                        .is_some_and(|&q| self.rpo[q] >= self.rpo[b]);
+                    let next_prune = prune && !back;
+                    if !next_prune || self.edge_reaches(b, j) {
+                        todo.push((self.origin(a), next_prune, allow_carry));
+                    }
+                }
+            } else if let Some(left) = self.xor_leaves(v) {
+                todo.extend(left.into_iter().map(|x| (x, prune, allow_carry)));
+            } else if allow_carry && let Some(t) = self.plus_scc(v, base) {
+                todo.push((t, prune, false));
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// XOR leaves that occur an odd number of times; bounded to keep tracing
+    /// predictable on unexpectedly large expressions.
+    fn xor_leaves(&self, v: Value) -> Option<Vec<Term>> {
+        self.xor_operands(v)?;
+        let mut count: std::collections::BTreeMap<String, (Term, u32)> = Default::default();
+        let mut todo = vec![Term::Value(v)];
+        let mut n = 0;
+        while let Some(t) = todo.pop() {
+            n += 1;
+            if n > 64 {
+                return None;
+            }
+            match t {
+                Term::Value(x) if self.xor_operands(x).is_some() => {
+                    todo.extend(self.xor_operands(x)?)
+                }
+                Term::Const(0) => {}
+                t => count.entry(format!("{t:?}")).or_insert((t, 0)).1 += 1,
+            }
+        }
+        Some(
+            count
+                .into_values()
+                .filter(|&(_, c)| c % 2 == 1)
+                .map(|(t, _)| t)
+                .collect(),
+        )
+    }
+
+    /// Whether a lane reaching the access can enter the phi through edge `j`.
+    /// Back edges are conservatively retained because their atoms may be from
+    /// earlier loop iterations; wave-wide branches are never pruned per lane.
+    fn edge_reaches(&self, block: usize, j: usize) -> bool {
+        let (Some(at), Some(lanes)) = (self.at.get(), self.lanes) else {
+            return true;
+        };
+        let Some(&q) = self.p.blocks[block].preds.get(j) else {
+            return true;
+        };
+        if self.rpo[q] >= self.rpo[block] {
+            return true;
+        }
+        let mut known = vec![(lanes.reach[at], true), (lanes.reach[q], true)];
+        if !lanes.wide.contains(&q)
+            && let LaneExit::Branch {
+                when,
+                taken,
+                not_taken,
+            } = lanes.exits[q]
+            && taken != not_taken
+        {
+            known.push((when, taken == block));
+        }
+        self.meet(lanes, &known)
+    }
+
+    /// `x` where `v` is `s_add_u32 v, x, src_scc` and SCC is the
+    /// carry from an `s_add_u32` on the same low-half base.
+    fn plus_scc(&self, v: Value, base: Option<Value>) -> Option<Term> {
+        let inst = self.def(v)?;
+        if inst.name() != "s_add_u32" || inst.writes.first()?.1 != v {
+            return None;
+        }
+        if !self.scc_from_base_add(inst, base) {
+            return None;
+        }
+        let Fields::Sop { src, .. } = &inst.fields else {
+            return None;
+        };
+        let (a, b) = (src.first()?, src.get(1)?);
+        let scc = |o: &Operand| matches!(o, Operand::Const(253));
+        match (scc(a), scc(b)) {
+            (false, true) => self.term(inst, a),
+            (true, false) => self.term(inst, b),
+            _ => None,
+        }
+    }
+
+    /// Cancel an XOR tree only when its leaves leave exactly one odd value
+    /// and all constants cancel to zero.
+    fn xor_cancelled(&self, w: Term) -> Term {
+        let Term::Value(v) = w else {
+            return w;
+        };
+        if self.xor_operands(v).is_none() {
+            return w;
+        }
+        let mut odd: Vec<Value> = Vec::new();
+        let mut constant = 0u32;
+        let mut stack = vec![(Term::Value(v), 0u8)];
+        while let Some((t, depth)) = stack.pop() {
+            match t {
+                Term::Const(c) => constant ^= c,
+                Term::Value(x) => match self.xor_operands(x) {
+                    Some([a, b]) if depth < 32 => {
+                        stack.push((a, depth + 1));
+                        stack.push((b, depth + 1));
+                    }
+                    Some(_) => return w,
+                    None => match odd.iter().position(|&y| y == x) {
+                        Some(i) => {
+                            odd.swap_remove(i);
+                        }
+                        None => odd.push(x),
+                    },
+                },
+            }
+        }
+        match (odd.as_slice(), constant) {
+            ([one], 0) => Term::Value(*one),
+            _ => w,
+        }
+    }
+
+    /// The operands of a scalar XOR instruction, including the two dwords
+    /// of an `s_xor_b64` only when their inline constants are fully known.
+    fn xor_operands(&self, v: Value) -> Option<[Term; 2]> {
+        if let Some((_, ops)) = self.sop2(v, &["s_xor_b32"]) {
+            return Some(ops);
+        }
+        let inst = self.def(v)?;
+        if inst.name() != "s_xor_b64" {
+            return None;
+        }
+        let half = inst.writes.iter().position(|w| w.1 == v)? as u8;
+        if half >= 2 {
+            return None;
+        }
+        let Fields::Sop { src, .. } = &inst.fields else {
+            return None;
+        };
+        let op = |o: &Operand| match *o {
+            Operand::Scalar { code, .. } if code != NULL => {
+                Some(self.origin(inst.read(Reg::S(code + half))?))
+            }
+            Operand::Scalar { .. } => Some(Term::Const(0)),
+            Operand::Const(c @ 128..=208) => inline(c).map(|k| {
+                Term::Const(if half == 0 {
+                    k
+                } else if (k as i32) < 0 {
+                    u32::MAX
+                } else {
+                    0
+                })
+            }),
+            Operand::Literal(x) if x >> 31 == 0 => Some(Term::Const(if half == 0 { x } else { 0 })),
+            _ => None,
+        };
+        Some([op(src.first()?)?, op(src.get(1)?)?])
     }
 
     /// `hi` adds something (with carry) to `high`: `s_addc_u32` or
@@ -3174,6 +3438,79 @@ pub(crate) mod tests {
     }
 
     /// Immediate sampler words the upscaler's compiler makes with a bit
+    #[test]
+    fn high_half_and_xor_proofs_reject_unsound_cases() {
+        let layout = [param(Table, 0, 1), param(Constants, 1, 1)];
+        let check = |words: &[u32], wide: &[usize]| {
+            let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let p = crate::ir::build(&code, false, 256).unwrap();
+            let wset: std::collections::HashSet<usize> = wide.iter().copied().collect();
+            let st = crate::structure::structure_wide(&p, &wset).unwrap();
+            track(&p, &layout, HwStage::Cs, Some(&st))
+        };
+
+        // A back edge carries high half = 1: it must not be pruned.
+        const R1A: &[u32] = &[
+            0xBE840300, 0xBE850380, 0xBE820380, 0xBE870305, 0xBE850381, 0x80028102, 0xBF0A8202,
+            0xBF85FFFB, 0xBE850307, 0xF4080202, 0xFA000000, 0xBF810000,
+        ];
+        assert!(check(R1A, &[]).is_err(), "back edge carrying 1 must be rejected");
+
+        // A forward edge behind a back edge must not be incorrectly pruned.
+        const R1B: &[u32] = &[
+            0xBE840300, 0xBE850380, 0xBE820380, 0xBE870305, 0x80028102, 0xBF0A8202, 0xBF840002,
+            0xBE850381, 0xBF820001, 0xBE850380, 0xBF85FFF8, 0xBE850307, 0xF4080202, 0xFA000000,
+            0xBF810000,
+        ];
+        assert!(check(R1B, &[]).is_err(), "forward edge behind back edge must be rejected");
+
+        // A wave-wide branch must not be pruned as though it were per-lane.
+        const R2: &[u32] = &[
+            0xBE840300, 0xBE850381, 0x7D840080, 0xBE823C6A, 0xBF890001, 0xBE850380, 0xBEFE0302,
+            0x8A7E6A7E, 0xBF880002, 0xF4080202, 0xFA000000, 0xBF810000,
+        ];
+        assert!(check(R2, &[0]).is_err(), "wide branch must not prune edge");
+        assert!(check(R2, &[]).is_ok(), "per-lane branch should prune unread edge");
+
+        // SCC unrelated to the low-half addition must not be accepted as its carry.
+        const R3A: &[u32] = &[
+            0xBE840300, 0xBF060000, 0x8005FD80, 0xF4080202, 0xFA000000, 0xBF810000,
+        ];
+        assert!(check(R3A, &[]).is_err(), "unrelated SCC in plus_scc must be rejected");
+
+        // A plus_scc cycle in a loop must not prove zero.
+        const R3B: &[u32] = &[
+            0xBE840300, 0xBE850380, 0xBE820380, 0xBF060000, 0x8005FD05, 0x80028102, 0xBF0A8402,
+            0xBF85FFFB, 0xF4080202, 0xFA000000, 0xBF810000,
+        ];
+        assert!(check(R3B, &[]).is_err(), "plus_scc cycle must be rejected");
+
+        // A legitimate low-half carry from the same base remains accepted.
+        const POS_PLUS_SCC: &[u32] =
+            &[0x80040100, 0x8005FD80, 0xF4080202, 0xFA000000, 0xBF810000];
+        assert!(
+            check(POS_PLUS_SCC, &[]).is_ok(),
+            "legitimate base-add carry must still pass"
+        );
+
+        // XORing a float constant in the high half must not fold to zero.
+        const R4A: &[u32] =
+            &[0x8984F280, 0xBE840300, 0xF4080202, 0xFA000000, 0xBF810000];
+        assert!(check(R4A, &[]).is_err(), "float XOR constant must not be folded as zero");
+
+        // SCC retains its own origin even if the XOR result is tracked.
+        {
+            let code: Vec<u8> = [0x8902_8000u32, S_ENDPGM]
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect();
+            let p = crate::ir::build(&code, false, 256).unwrap();
+            let t = Tracer::new(&p, &layout, HwStage::Cs, None).unwrap();
+            let scc = p.blocks[0].insts[0].write(Reg::Scc).unwrap();
+            assert_eq!(t.origin(scc), Term::Value(scc), "SCC must keep its own origin");
+        }
+    }
+
     #[test]
     fn sampler_words_from_bit_masks_and_wide_literals_are_constants() {
         let code: Vec<u8> = [
