@@ -6924,10 +6924,27 @@ impl<'a> Lower<'a> {
             self.write(inst, Reg::V(reg), r, guard);
             return Ok(());
         }
+        if name == "ds_nop" {
+            return Ok(());
+        }
         if self.s.lds_dwords == 0 {
             return Err("LDS the program does not allocate");
         }
-        let a = self.vgprs(inst, addr.as_ref().ok_or("an LDS address")?, 1)?[0];
+        // RDNA DS_{READ,WRITE}_ADD_TID_B32 have no VGPR address operand.
+        // Their byte address is M0 + wave-local TID * 4 + the instruction
+        // offset. The M0 value is tracked as an implicit scalar read by IR.
+        let a = if matches!(name, "ds_read_addtid_b32" | "ds_write_addtid_b32") {
+            let m0 = inst
+                .read(Reg::S(crate::ir::M0))
+                .ok_or("an LDS addtid M0 value")?;
+            let m0 = self.i32_of(m0)?;
+            let tid = self.console_lane();
+            let four = self.s.m.i32(4);
+            let tid_bytes = self.s.m.bin(c, Bin::Mul, tid, four);
+            self.s.m.bin(c, Bin::Add, m0, tid_bytes)
+        } else {
+            self.vgprs(inst, addr.as_ref().ok_or("an LDS address")?, 1)?[0]
+        };
         // shortcut: LDS addresses are taken as dword-aligned.
         // Outside the program's shared memory the console reads 0 and drops writes; group-shared
         // memory of the host is undefined there (and behind the program's dwords lie ours).
@@ -15906,6 +15923,22 @@ mod tests {
             0x101 | (0x102 << 9),
         ];
         lowers_valu(&words).unwrap_or_else(|e| panic!("V_LDEXP_F32: {e}"));
+    }
+
+    #[test]
+    fn lds_addtid_uses_m0_and_the_wave_lane() {
+        // M0 = 32 bytes; DS_READ_ADD_TID_B32 reads M0 + TID*4,
+        // then DS_WRITE_B32 makes the value observable to the lowering pass.
+        lowers(
+            &[
+                0xBEFC_03A0, // s_mov_b32 m0, 32
+                0xDAC4_0000, // ds_read_addtid_b32 v0
+                0xD834_0000, // ds_write_b32 v0, v0
+                S_ENDPGM,
+            ],
+            1 << 15, // one 512-byte LDS allocation
+        )
+        .unwrap_or_else(|e| panic!("DS_ADD_TID: {e}"));
     }
 
     #[test]
