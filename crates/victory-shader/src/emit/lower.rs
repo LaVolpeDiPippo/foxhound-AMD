@@ -13072,10 +13072,12 @@ impl<'a> Lower<'a> {
             // shortcut: stores are taken to write all four channels of a
             // float format (the console converts by the view's format).
             // One channel goes into a view the program also counts in.
-            let counter = *dmask == 1 && self.is_counter(src);
-            if *dmask != 0xF && !counter {
-                return Err("an image store of some channels");
+            // An empty component mask performs no write. Other masks are
+            // expanded to a full texel below, with missing components zeroed.
+            if *dmask == 0 {
+                return Ok(());
             }
+            let counter = *dmask == 1 && self.is_counter(src);
             let iu = self.s.m.undef(self.s.t.i32);
             let mut cs = vec![iu; 3];
             for (k, slot) in cs.iter_mut().enumerate().take(coords) {
@@ -14269,11 +14271,23 @@ impl<'a> Lower<'a> {
                     }
                     Some(index) => {
                         let stride = used.map_or(0, |u| u.stride);
-                        if stride < 4 || !stride.is_multiple_of(4) {
+                        if stride >= 4 && stride.is_multiple_of(4) {
+                            args.push(self.handle(site, src, false, (12 | u, stride))?);
+                            args.extend([index, off]);
+                        } else if used.is_some_and(|u| {
+                            u.root == RootType::Table && u.stride == 0
+                        }) {
+                            // Table metadata provides the real stride when
+                            // the profile's static used-resource record does not.
+                            let stride = self.table_slot_stride(src)?
+                                .ok_or("a structured buffer of unknown stride")?;
+                            let byte = self.s.m.bin(c, Bin::Mul, index, stride);
+                            let byte = self.s.m.bin(c, Bin::Add, byte, off);
+                            args.push(self.handle(site, src, false, (11 | u, 0))?);
+                            args.extend([byte, iu]);
+                        } else {
                             return Err("a structured buffer of unknown stride");
                         }
-                        args.push(self.handle(site, src, false, (12 | u, stride))?);
-                        args.extend([index, off]);
                     }
                     None => {
                         args.push(self.handle(site, src, false, (11 | u, 0))?);
@@ -14347,18 +14361,37 @@ impl<'a> Lower<'a> {
                 }
                 Some(index) => {
                     let stride = used.map_or(0, |u| u.stride);
-                    if stride < 4 || !stride.is_multiple_of(4) {
+                    if stride >= 4 && stride.is_multiple_of(4) {
+                        let h = self.handle(site, src, false, (12 | u, stride))?;
+                        self.s.op(
+                            c,
+                            "rawBufferLoad.f32",
+                            Attr::ReadOnly,
+                            self.s.t.res_ret,
+                            139,
+                            &[h, index, off, mask, align],
+                        )
+                    } else if used.is_some_and(|u| {
+                        u.root == RootType::Table && u.stride == 0
+                    }) {
+                        // Same table-backed view metadata as the store path.
+                        // Convert the element index to bytes and use a raw view.
+                        let stride = self.table_slot_stride(src)?
+                            .ok_or("a structured buffer of unknown stride")?;
+                        let byte = self.s.m.bin(c, Bin::Mul, index, stride);
+                        let byte = self.s.m.bin(c, Bin::Add, byte, off);
+                        let h = self.handle(site, src, false, (11 | u, 0))?;
+                        self.s.op(
+                            c,
+                            "rawBufferLoad.f32",
+                            Attr::ReadOnly,
+                            self.s.t.res_ret,
+                            139,
+                            &[h, byte, iu, mask, align],
+                        )
+                    } else {
                         return Err("a structured buffer of unknown stride");
                     }
-                    let h = self.handle(site, src, false, (12 | u, stride))?;
-                    self.s.op(
-                        c,
-                        "rawBufferLoad.f32",
-                        Attr::ReadOnly,
-                        self.s.t.res_ret,
-                        139,
-                        &[h, index, off, mask, align],
-                    )
                 }
                 None => {
                     let h = self.handle(site, src, false, (11 | u, 0))?;
