@@ -1241,6 +1241,11 @@ fn fspx_compute_container(
     Some(victory_shader::emit::graphics::accc_container(&fspx))
 }
 
+fn refused_deserialization(index: usize) -> HRESULT {
+    crate::device::CREATIONS_REFUSED[index].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    E_INVALIDARG
+}
+
 /// Device method 0x218: deserialize a native FSPX compute pipeline. The
 /// description is a root-signature pointer followed by four (address, size)
 /// pairs: packet, hash, code and metadata. The title still gets a real
@@ -1254,7 +1259,7 @@ pub(crate) extern "system" fn create_compute_serialized(
     out: *mut This,
 ) -> HRESULT {
     if desc.is_null() || out.is_null() {
-        return E_INVALIDARG;
+        return refused_deserialization(1);
     }
     // SAFETY: the title's description is read through the same guarded host
     // memory reader used by the unknown-pipeline dump path.
@@ -1263,7 +1268,7 @@ pub(crate) extern "system" fn create_compute_serialized(
     // followed by exactly four (pointer, size) pairs: 0x48 bytes total.
     let mut words = [0u8; 0x48];
     if !crate::host::read_into(desc, &mut words) {
-        return E_INVALIDARG;
+        return refused_deserialization(1);
     }
     let read_u64 = |at: usize| -> Option<u64> {
         Some(u64::from_le_bytes(words.get(at..at + 8)?.try_into().ok()?))
@@ -1282,7 +1287,7 @@ pub(crate) extern "system" fn create_compute_serialized(
     let (Some(packet), Some(hash), Some(code), Some(metadata)) =
         (read_part(0), read_part(1), read_part(2), read_part(3))
     else {
-        return E_INVALIDARG;
+        return refused_deserialization(1);
     };
     let root = if root_handle == 0 {
         None
@@ -1291,22 +1296,22 @@ pub(crate) extern "system" fn create_compute_serialized(
     };
     if root_handle != 0 && root.is_none() {
         tracing::warn!(root = format_args!("{root_handle:#x}"), "serialized compute pipeline refers to an unknown root-signature object");
-        return E_INVALIDARG;
+        return refused_deserialization(1);
     }
     let Some(container) = fspx_compute_container(&packet, &hash, &code, &metadata, root.as_deref()) else {
-        return E_INVALIDARG;
+        return refused_deserialization(1);
     };
     let Ok(parsed) = victory_shader::Container::parse(&container) else {
-        return E_INVALIDARG;
+        return refused_deserialization(1);
     };
     let Some(part) = parsed.part(victory_shader::FourCC::ACCC) else {
-        return E_INVALIDARG;
+        return refused_deserialization(1);
     };
     let Ok(programs) = victory_shader::native_programs(part.data) else {
-        return E_INVALIDARG;
+        return refused_deserialization(1);
     };
     if programs.len() != 1 || programs[0].stage != victory_shader::HwStage::Cs {
-        return E_INVALIDARG;
+        return refused_deserialization(1);
     }
     let shader = shader("compute", &container);
     tracing::info!(
@@ -1334,13 +1339,13 @@ pub(crate) extern "system" fn create_graphics_serialized(
     use victory_shader::{Container, FourCC, HwStage};
 
     if desc.is_null() || out.is_null() {
-        return E_INVALIDARG;
+        return refused_deserialization(0);
     }
     // SAFETY: the title passes a 0x108-byte native graphics description.
     unsafe { *out = std::ptr::null() };
     let mut words = [0u8; 0x108];
     if !crate::host::read_into(desc, &mut words) {
-        return E_INVALIDARG;
+        return refused_deserialization(0);
     }
     let read_u64 = |at: usize| -> Option<u64> {
         Some(u64::from_le_bytes(words.get(at..at + 8)?.try_into().ok()?))
@@ -1364,7 +1369,7 @@ pub(crate) extern "system" fn create_graphics_serialized(
     };
     if root_handle != 0 && root.is_none() {
         tracing::warn!(root = format_args!("{root_handle:#x}"), "serialized graphics pipeline refers to an unknown root-signature object");
-        return E_INVALIDARG;
+        return refused_deserialization(0);
     }
 
     let Some(registers) = read_pair(0) else { return E_INVALIDARG };
@@ -1381,7 +1386,7 @@ pub(crate) extern "system" fn create_graphics_serialized(
             .any(|w| u32::from_le_bytes(w.try_into().unwrap()) >> 31 == 0)
     {
         tracing::warn!(kind, "serialized graphics pipeline has an unsupported ACO register image");
-        return E_INVALIDARG;
+        return refused_deserialization(0);
     }
 
     // Pair 1 is the register packet's metadata. The GFX10 graphics path
@@ -1400,7 +1405,7 @@ pub(crate) extern "system" fn create_graphics_serialized(
                 Ok(bytes) => Some(shader("pixel", &bytes)),
                 Err(error) => {
                     tracing::warn!(error = %error, "serialized native pixel shader could not be reconstructed");
-                    return E_INVALIDARG;
+                    return refused_deserialization(0);
                 }
             }
         }
@@ -1424,7 +1429,7 @@ pub(crate) extern "system" fn create_graphics_serialized(
         Ok(bytes) => bytes,
         Err(error) => {
             tracing::warn!(error = %error, "serialized native vertex/mesh shader could not be reconstructed");
-            return E_INVALIDARG;
+            return refused_deserialization(0);
         }
     };
     let parsed = match Container::parse(&vertex_container) {
