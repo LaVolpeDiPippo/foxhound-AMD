@@ -1384,9 +1384,10 @@ pub(crate) extern "system" fn create_graphics_serialized(
         return E_INVALIDARG;
     }
 
-    // Pair 1 is the console input-layout description. These graphics
-    // shaders fetch their vertex streams themselves, so the register image
-    // and shader code determine the host input signature.
+    // Pair 1 is the register packet's metadata. The GFX10 graphics path
+    // derives the host signatures from VS/PS code and metadata; this packet
+    // metadata is retained by the console description but is not a D3D12
+    // input-layout array.
     let pixel = match (read_pair(2), read_pair(3)) {
         (Some(code), Some(meta)) => {
             let bytes = victory_shader::emit::graphics::container_with_root(
