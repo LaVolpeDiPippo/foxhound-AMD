@@ -226,6 +226,13 @@ fn align(v: u64, to: u64) -> u64 {
     v.div_ceil(to) * to
 }
 
+/// The size of a read-back buffer holding a footprint placed at `offset`.
+/// `GetCopyableFootprints`' total byte count is relative to the beginning of
+/// that footprint layout; it does not include the supplied base offset.
+fn readback_size(offset: u64, total_bytes: u64) -> Option<u64> {
+    offset.checked_add(total_bytes)?.checked_add(511).map(|end| end & !511)
+}
+
 /// What one read-back slot holds.
 #[derive(Clone, Copy)]
 struct Layout {
@@ -390,7 +397,10 @@ impl Bars {
         };
         let (dfoot, dend) = layout_of(&dd, 0);
         let (mfoot, mend) = layout_of(&md, align(dend, 512));
-        let size = align(mend, 512);
+        let Some(size) = readback_size(mfoot.Offset, mend) else {
+            once!(warn, "FSR 3 frame generation: read-back footprint size overflow");
+            return;
+        };
         let index = self.frame as usize % SLOTS;
         if self.slots.get(index).is_none_or(|s| s.size != size) {
             let Some(buffer) = host.read_back_buffer(size) else { return };
@@ -564,6 +574,14 @@ impl Bars {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readback_size_includes_a_footprint_base_offset() {
+        let first = 2_885_120;
+        let second = 2_885_120;
+        assert_eq!(readback_size(first, second), Some(5_770_240));
+        assert_eq!(readback_size(u64::MAX - 100, 200), None);
+    }
 
     #[test]
     fn parses() {
