@@ -3377,15 +3377,22 @@ impl<'a> Lower<'a> {
         packer
     }
 
-    /// The work-group info SGPR has an exact, reconstructible low field:
-    /// the number of wavefronts in this work-group (bits 0..5). Do not
-    /// synthesize it if the program also observes the first-wave or ordered
-    /// append fields, whose values depend on the hardware scheduler.
+    /// Reconstructs the fields of the RDNA2 compute work-group info SGPR
+    /// that do not depend on the ordered-append machinery:
+    /// wave count [5:0], wave id [24:20], and first-wave [31].
+    /// The ordered-append term [17:6] is scheduler state and remains refused.
     fn group_info(&mut self, v: Value, register: u8) -> Val {
+        const COUNT_MASK: u32 = 0x0000_003F;
+        const WAVE_ID_MASK: u32 = 0x01F0_0000;
+        const FIRST_WAVE_MASK: u32 = 0x8000_0000;
+        const KNOWN_MASK: u32 = COUNT_MASK | WAVE_ID_MASK | FIRST_WAVE_MASK;
+        const ORDERED_APPEND_MASK: u32 = 0x0003_FFC0;
+
         let mut read = false;
+        let mut need_wave_id = false;
         for block in &self.x.p.blocks {
             if block.phis.iter().any(|phi| phi.args.contains(&v)) {
-                return Val::Missing("the thread-group info SGPR's non-count fields");
+                return Val::Missing("the thread-group info SGPR's ordered-append field");
             }
             for inst in &block.insts {
                 if !inst.reads.iter().any(|(_, value)| *value == v) {
@@ -3393,23 +3400,54 @@ impl<'a> Lower<'a> {
                 }
                 read = true;
                 let Fields::Sop { src, .. } = &inst.fields else {
-                    return Val::Missing("the thread-group info SGPR's non-count fields");
+                    return Val::Missing("the thread-group info SGPR's ordered-append field");
                 };
                 let is_info = |operand: &Operand| matches!(
                     operand,
                     Operand::Scalar { code, .. } if *code == register
                 );
-                let count_mask = src.iter().any(|operand| {
-                    matches!(operand, Operand::Literal(0x3f))
-                });
-                let count_extract = src.first().is_some_and(is_info)
-                    && matches!(src.get(1), Some(Operand::Literal(0x0006_0000)));
-                let masked = inst.name() == "s_and_b32"
-                    && src.iter().any(is_info)
-                    && count_mask;
-                let extracted = inst.name() == "s_bfe_u32" && count_extract;
-                if !masked && !extracted {
-                    return Val::Missing("the thread-group info SGPR's non-count fields");
+                let supported = match inst.name() {
+                    "s_and_b32" if src.iter().any(is_info) => {
+                        let mask = src.iter().find_map(|operand| match operand {
+                            Operand::Literal(value) => Some(*value),
+                            _ => None,
+                        });
+                        if let Some(mask) = mask.filter(|mask| mask & !KNOWN_MASK == 0) {
+                            need_wave_id |= mask & (WAVE_ID_MASK | FIRST_WAVE_MASK) != 0;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "s_bfe_u32" if src.first().is_some_and(is_info) => {
+                        let immediate = match src.get(1) {
+                            Some(Operand::Literal(value)) => Some(*value),
+                            _ => None,
+                        };
+                        if let Some(immediate) = immediate {
+                            let offset = immediate & 0x3F;
+                            let width = (immediate >> 16) & 0x3F;
+                            let end = offset.saturating_add(width);
+                            let field = if width == 0 || end > 32 {
+                                u32::MAX
+                            } else if width == 32 {
+                                u32::MAX
+                            } else {
+                                (((1u64 << width) - 1) << offset) as u32
+                            };
+                            let known = width == 0 || field & ORDERED_APPEND_MASK == 0;
+                            if known {
+                                need_wave_id |= field & (WAVE_ID_MASK | FIRST_WAVE_MASK) != 0;
+                            }
+                            known
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                };
+                if !supported {
+                    return Val::Missing("the thread-group info SGPR's ordered-append field");
                 }
             }
         }
@@ -3417,12 +3455,39 @@ impl<'a> Lower<'a> {
             return Val::Missing("the thread-group info SGPR outside compute");
         };
         if !read {
-            return Val::Missing("the thread-group info SGPR's non-count fields");
+            return Val::Missing("the thread-group info SGPR's ordered-append field");
         }
+
         let total = u64::from(x) * u64::from(y) * u64::from(z);
-        let wave = u64::from(self.wave());
-        let count = total.div_ceil(wave) as u32 & 0x3f;
-        Val::I32(self.s.m.i32(count))
+        let wave_size = u64::from(self.wave());
+        let count = self.s.m.i32(total.div_ceil(wave_size) as u32 & COUNT_MASK);
+        let mut info = count;
+        if need_wave_id {
+            // console_thread() relabels the two host half-waves of a console
+            // wave64, so both halves receive the same wave id.
+            let thread = self.console_thread();
+            let size = self.s.m.i32(self.wave());
+            let wave_id = self.s.m.bin(self.s.entry, Bin::UDiv, thread, size);
+            let low_five = self.s.m.i32(0x1F);
+            let wave_id = self.s.m.bin(self.s.entry, Bin::And, wave_id, low_five);
+            let shift = self.s.m.i32(20);
+            let wave_bits = self.s.m.bin(self.s.entry, Bin::Shl, wave_id, shift);
+            info = self.s.m.bin(self.s.entry, Bin::Or, info, wave_bits);
+
+            let full_id = self.s.m.bin(
+                self.s.entry,
+                Bin::UDiv,
+                thread,
+                size,
+            );
+            let zero = self.s.m.i32(0);
+            let first = self.s.m.cmp(self.s.entry, pred::EQ, full_id, zero);
+            let first = self.s.m.cast(self.s.entry, Cast::ZExt, first, self.s.t.i32);
+            let bit31 = self.s.m.i32(31);
+            let first = self.s.m.bin(self.s.entry, Bin::Shl, first, bit31);
+            info = self.s.m.bin(self.s.entry, Bin::Or, info, first);
+        }
+        Val::I32(info)
     }
 
     fn input(&mut self, input: Input) -> Val {
@@ -15800,6 +15865,29 @@ mod tests {
             false,
         )
         .unwrap();
+
+        // The hardware wave-id and first-wave fields are reconstructible.
+        for immediate in [0x0005_0014u32, 0x0001_001F] {
+            lowers_group_info(
+                &[bfe, immediate, 0x7E02_0203, 0xD834_0000, 0x0000_0100, S_ENDPGM],
+                [96, 1, 1],
+                true,
+            )
+            .unwrap();
+        }
+
+        // Bits 6..17 are ordered-append state, not a second wave-id field.
+        assert!(matches!(
+            lowers_group_info(
+                &[bfe, 0x000C_0006, 0x7E02_0203, 0xD834_0000, 0x0000_0100, S_ENDPGM],
+                [96, 1, 1],
+                false,
+            ),
+            Err(crate::ShaderError::Unsupported {
+                what: "the thread-group info SGPR's ordered-append field",
+                ..
+            })
+        ));
     }
 
     /// Lowers a one-thread compute program that copies four root constants
