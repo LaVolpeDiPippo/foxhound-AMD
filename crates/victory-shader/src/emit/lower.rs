@@ -7489,6 +7489,50 @@ impl<'a> Lower<'a> {
             self.set(scc, Val::Bit(r));
             return Ok(());
         }
+        if name == "s_bitreplicate_b64_b32" {
+            // Each input bit becomes two adjacent output bits. Spread a
+            // 16-bit half into the even positions, then duplicate each bit.
+            let spread = |l: &mut Self, value: V| {
+                let c = l.cur;
+                let (k8, k4, k2, k1) = (
+                    l.s.m.i32(8),
+                    l.s.m.i32(4),
+                    l.s.m.i32(2),
+                    l.s.m.i32(1),
+                );
+                let (m8, m4, m2, m1, mask16) = (
+                    l.s.m.i32(0x00FF_00FF),
+                    l.s.m.i32(0x0F0F_0F0F),
+                    l.s.m.i32(0x3333_3333),
+                    l.s.m.i32(0x5555_5555),
+                    l.s.m.i32(0x0000_FFFF),
+                );
+                let mut x = l.s.m.bin(c, Bin::And, value, mask16);
+                let shifted = l.s.m.bin(c, Bin::Shl, x, k8);
+                x = l.s.m.bin(c, Bin::Or, x, shifted);
+                x = l.s.m.bin(c, Bin::And, x, m8);
+                let shifted = l.s.m.bin(c, Bin::Shl, x, k4);
+                x = l.s.m.bin(c, Bin::Or, x, shifted);
+                x = l.s.m.bin(c, Bin::And, x, m4);
+                let shifted = l.s.m.bin(c, Bin::Shl, x, k2);
+                x = l.s.m.bin(c, Bin::Or, x, shifted);
+                x = l.s.m.bin(c, Bin::And, x, m2);
+                let shifted = l.s.m.bin(c, Bin::Shl, x, k1);
+                x = l.s.m.bin(c, Bin::Or, x, shifted);
+                x = l.s.m.bin(c, Bin::And, x, m1);
+                let shifted = l.s.m.bin(c, Bin::Shl, x, k1);
+                l.s.m.bin(c, Bin::Or, x, shifted)
+            };
+            let source = src32(self, 0)?;
+            let low = spread(self, source);
+            let k16 = self.s.m.i32(16);
+            let upper = self.s.m.bin(c, Bin::LShr, source, k16);
+            let high = spread(self, upper);
+            self.set(lo, Val::I32(low));
+            let hi = dst_code.and_then(|code| inst.write(Reg::S(code + 1)));
+            self.set(hi, Val::I32(high));
+            return Ok(());
+        }
         let wide = name.ends_with("_b64") || name.ends_with("_u64") || name.ends_with("_i64");
         if wide {
             let hi = dst_code.and_then(|c| inst.write(Reg::S(c + 1)));
@@ -15376,6 +15420,16 @@ mod tests {
             vec![buffer],
         )
         .map(|_| ())
+    }
+
+    #[test]
+    fn scalar_bit_replication_lowers_both_halves() {
+        // SOP1 0x03b writes s12:s13. Each half is then moved to v0 in turn.
+        let replicate = 0xBE80_0000 | (12 << 16) | (0x3B << 8);
+        lowers_valu(&[replicate, 0x7E00_020C])
+            .unwrap_or_else(|e| panic!("low half: {e}"));
+        lowers_valu(&[replicate, 0x7E00_020D])
+            .unwrap_or_else(|e| panic!("high half: {e}"));
     }
 
     #[test]
