@@ -8445,6 +8445,26 @@ impl<'a> Lower<'a> {
         };
         self.root_copy = None;
         let name = inst.name();
+        if name == "s_get_waveid_in_workgroup" {
+            let Some(Operand::Scalar { code, .. }) = *data else {
+                return Err("a wave-id SGPR destination");
+            };
+            // GFX10's SMEM s_get_waveid_in_workgroup is a system-value
+            // instruction, not a memory load. Reconstruct the console wave
+            // from the title's flattened work-group thread id. console_thread
+            // handles a console wave64 split across host wave32s as well.
+            let thread = if self.s.mesh.is_some() {
+                self.mesh_thread()
+            } else if self.s.threads.is_some() {
+                self.console_thread()
+            } else {
+                return Err("s_get_waveid_in_workgroup outside a thread group");
+            };
+            let wave_size = self.s.m.i32(self.wave());
+            let wave_id = self.s.m.bin(self.s.entry, Bin::UDiv, thread, wave_size);
+            self.write(inst, Reg::S(code), wave_id, None);
+            return Ok(());
+        }
         if let Some(a) = self.scalar.get(&site).copied().filter(|a| a.param == CODE) {
             return self.code_smem(inst, a);
         }
@@ -15829,6 +15849,24 @@ mod tests {
             prims: vec![],
             mesh_stride: 0,
         })
+    }
+
+    #[test]
+    fn get_waveid_in_workgroup_lowers_for_wave32_and_wave64() {
+        // SMEM opcode 0x02a writes the wave id to s12. Store it through LDS
+        // so the value remains live through lowering.
+        let get_wave_id = (0x3Du32 << 26) | (0x2A << 18) | (12 << 6);
+        let move_to_v1 = 0x7E02_020C; // v_mov_b32 v1, s12
+        let write_lds = (0x36 << 26) | (0x0D << 18); // ds_write_b32
+        for wave64 in [false, true] {
+            lowers_threads(
+                &[get_wave_id, 0, move_to_v1, write_lds, 0x0000_0100, S_ENDPGM],
+                1 << 15, // 512 bytes of LDS
+                [96, 1, 1],
+                wave64,
+            )
+            .unwrap_or_else(|e| panic!("wave64={wave64}: {e}"));
+        }
     }
 
     #[test]
