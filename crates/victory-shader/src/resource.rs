@@ -1174,7 +1174,7 @@ impl<'a> Tracer<'a> {
         if self.rpo[q] >= self.rpo[block] {
             return true;
         }
-        let mut known = vec![(lanes.reach[at], true), (lanes.reach[q], true)];
+        let mut known = vec![(lanes.reach[at.0], true), (lanes.reach[q], true)];
         if !lanes.wide.contains(&q)
             && let LaneExit::Branch {
                 when,
