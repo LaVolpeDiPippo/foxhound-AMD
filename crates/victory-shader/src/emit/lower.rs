@@ -14474,7 +14474,7 @@ impl<'a> Lower<'a> {
                         let h = self.handle(site, src, false, (11 | u, 0))?;
                         (h, [byte, iu, iu])
                     } else if let Some(stride) = Self::built_stride(src)
-                        && !used.is_some_and(|u| u.kind == ResourceType::Cbv)
+                        && used.is_some_and(|u| matches!(u.kind, ResourceType::Srv | ResourceType::Uav))
                     {
                         let stride = self.s.m.i32(stride);
                         let byte = self.s.m.bin(c, Bin::Mul, index, stride);
@@ -14639,7 +14639,7 @@ impl<'a> Lower<'a> {
                             args.push(self.handle(site, src, false, (11 | u, 0))?);
                             args.extend([byte, iu]);
                         } else if let Some(stride) = Self::built_stride(src)
-                            && !used.is_some_and(|u| u.kind == ResourceType::Cbv)
+                            && used.is_some_and(|u| matches!(u.kind, ResourceType::Srv | ResourceType::Uav))
                         {
                             let stride = self.s.m.i32(stride);
                             let byte = self.s.m.bin(c, Bin::Mul, index, stride);
@@ -14751,7 +14751,7 @@ impl<'a> Lower<'a> {
                             &[h, byte, iu, mask, align],
                         )
                     } else if let Some(stride) = Self::built_stride(src)
-                        && !used.is_some_and(|u| u.kind == ResourceType::Cbv)
+                        && used.is_some_and(|u| matches!(u.kind, ResourceType::Srv | ResourceType::Uav))
                     {
                         let stride = self.s.m.i32(stride);
                         let byte = self.s.m.bin(c, Bin::Mul, index, stride);
