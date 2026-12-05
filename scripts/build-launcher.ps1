@@ -70,7 +70,7 @@ if ($Package) {
         # Keep it separate: the normal game run remains the optimized dist build.
         $diagTarget = Join-Path $repo 'target\diagnostics'
         $sep = [char]0x1f
-        $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$($env:USERPROFILE)=~\${sep}--remap-path-prefix=$repo=.\${sep}-C\${sep}target-cpu=x86-64-v3"
+        $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$($env:USERPROFILE)=~${sep}--remap-path-prefix=$repo=.${sep}-C${sep}target-cpu=x86-64-v3"
         Push-Location $repo
         $ErrorActionPreference = 'Continue'
         try {
