@@ -2,10 +2,13 @@
 # .NET Framework that Windows 10 and 11 have; nothing to install.
 #   .\scripts\build-launcher.ps1
 #   .\scripts\build-launcher.ps1 -Package     also builds victory.exe (profile dist: one optimized unit, x86-64-v3; without this PC's paths in it)
-#                                             and puts both, a README.txt and the licence into
-#                                             target\foxhound-windows-x64 and its .zip
+#                                             and puts the portable package in target\foxhound-windows-x64 and its .zip
+#   .\scripts\build-launcher.ps1 -Package -Diagnostics
+#                                             also builds victory-diag.exe (profile diag + diagnostics feature)
+#                                             so the launcher's D3D12 diagnostic mode is available.
 param(
     [switch]$Package,
+    [switch]$Diagnostics,
     # Optional private title files. Never committed to this repository or uploaded to Releases.
     [string]$TitleAssetsDir = $env:FOXHOUND_TITLE_ASSETS,
     [string]$TitleExe = $env:FOXHOUND_TITLE_EXE
@@ -30,6 +33,9 @@ if ([regex]::Matches($tableSectionProbe, $tableSectionPattern).Count -ne 2) {
 
 if ((-not [string]::IsNullOrWhiteSpace($TitleAssetsDir) -or -not [string]::IsNullOrWhiteSpace($TitleExe)) -and -not $Package) {
     throw 'TitleAssetsDir/TitleExe are used only with -Package.'
+}
+if ($Diagnostics -and -not $Package) {
+    throw 'Diagnostics is used only with -Package.'
 }
 if (-not [string]::IsNullOrWhiteSpace($TitleExe) -and [string]::IsNullOrWhiteSpace($TitleAssetsDir)) {
     throw 'Give -TitleAssetsDir together with -TitleExe.'
@@ -58,10 +64,38 @@ if ($Package) {
     finally { Pop-Location; Remove-Item Env:CARGO_ENCODED_RUSTFLAGS; $ErrorActionPreference = 'Stop' }
     if ($built -ne 0) { throw 'the layer did not build' }
     $victory = Join-Path $repo 'target\dist\dist\victory.exe'
+    $victoryDiag = $null
+    if ($Diagnostics) {
+        # The launcher selects this binary only when "Layer build: Diagnostics" is chosen.
+        # Keep it separate: the normal game run remains the optimized dist build.
+        $diagTarget = Join-Path $repo 'target\diagnostics'
+        $sep = [char]0x1f
+        $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$($env:USERPROFILE)=~\${sep}--remap-path-prefix=$repo=.\${sep}-C\${sep}target-cpu=x86-64-v3"
+        Push-Location $repo
+        $ErrorActionPreference = 'Continue'
+        try {
+            & cargo build --profile diag --locked -p victory --features diagnostics --target-dir $diagTarget
+            $diagBuilt = $LASTEXITCODE
+        }
+        finally {
+            Pop-Location
+            Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
+            $ErrorActionPreference = 'Stop'
+        }
+        if ($diagBuilt -ne 0) { throw 'the diagnostics layer did not build' }
+        $victoryDiag = Join-Path $diagTarget 'diag\victory.exe'
+        if (-not (Test-Path -LiteralPath $victoryDiag -PathType Leaf)) {
+            throw "The diagnostics build did not produce $victoryDiag"
+        }
+    }
+
     $dir = Join-Path $repo 'target\foxhound-windows-x64'
     Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force $dir | Out-Null
     Copy-Item $exe, $victory $dir
+    if ($Diagnostics) {
+        Copy-Item -LiteralPath $victoryDiag -Destination (Join-Path $dir 'victory-diag.exe')
+    }
     Copy-Item (Join-Path $repo 'launcher\README.txt') $dir
     Copy-Item (Join-Path $repo 'LICENSE') $dir
     Copy-Item (Join-Path $repo 'THIRD_PARTY_NOTICES.md') $dir
