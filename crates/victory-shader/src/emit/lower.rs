@@ -3930,7 +3930,7 @@ impl<'a> Lower<'a> {
         let Source::Loaded { load, first } = src else {
             return None;
         };
-        let a = self.scalar.get(load).filter(|a| a.dynamic.is_none())?;
+        let a = self.scalar.get(load).filter(|a| a.dynamic.is_none() && a.dynamic2.is_none())?;
         Some((a.param, a.offset + 4 * u32::from(*first)))
     }
 
@@ -3994,6 +3994,7 @@ impl<'a> Lower<'a> {
                 let a = self.scalar.get(&site)?;
                 let buffer = used.dwords == 4
                     && a.dynamic.is_none()
+                    && a.dynamic2.is_none()
                     && used.table_offset_dwords == a.offset / 4
                     && matches!(used.kind, ResourceType::Srv | ResourceType::Uav)
                     && used.stride > 4
@@ -4014,7 +4015,11 @@ impl<'a> Lower<'a> {
         use super::shader::USER_VIEW_ADDRESS;
         let a = self.scalar.get(&site).copied()?;
         let rp = *self.x.native.layout.get(a.param)?;
-        if rp.root != RootType::Table || a.dynamic.is_some() || a.offset % 32 != 0 {
+        if rp.root != RootType::Table
+            || a.dynamic.is_some()
+            || a.dynamic2.is_some()
+            || a.offset % 32 != 0
+        {
             return None;
         }
         let dword = a.offset / 4;
