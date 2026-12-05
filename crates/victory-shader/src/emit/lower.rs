@@ -14142,6 +14142,17 @@ impl<'a> Lower<'a> {
         })
     }
 
+    /// The GFX10 buffer descriptor's dword-1 stride, when the shader
+    /// itself built that field from constants. The low 16 bits belong to
+    /// the high GPU address; stride is bits 16..29.
+    fn built_stride(src: &Source) -> Option<u32> {
+        let Source::Built { bits, .. } = src else {
+            return None;
+        };
+        let stride = (*bits >> 16) & 0x3FFF;
+        (stride >= 4 && stride.is_multiple_of(4)).then_some(stride)
+    }
+
     fn buffer(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {
         self.root_copy = None;
         let Fields::Buffer {
@@ -14462,6 +14473,14 @@ impl<'a> Lower<'a> {
                         let byte = self.s.m.bin(c, Bin::Add, byte, off);
                         let h = self.handle(site, src, false, (11 | u, 0))?;
                         (h, [byte, iu, iu])
+                    } else if let Some(stride) = Self::built_stride(src)
+                        && !used.is_some_and(|u| u.kind == ResourceType::Cbv)
+                    {
+                        let stride = self.s.m.i32(stride);
+                        let byte = self.s.m.bin(c, Bin::Mul, index, stride);
+                        let byte = self.s.m.bin(c, Bin::Add, byte, off);
+                        let h = self.handle(site, src, false, (11 | u, 0))?;
+                        (h, [byte, iu, iu])
                     } else {
                         return Err("a structured buffer of unknown stride");
                     }
@@ -14619,6 +14638,14 @@ impl<'a> Lower<'a> {
                             let byte = self.s.m.bin(c, Bin::Add, byte, off);
                             args.push(self.handle(site, src, false, (11 | u, 0))?);
                             args.extend([byte, iu]);
+                        } else if let Some(stride) = Self::built_stride(src)
+                            && !used.is_some_and(|u| u.kind == ResourceType::Cbv)
+                        {
+                            let stride = self.s.m.i32(stride);
+                            let byte = self.s.m.bin(c, Bin::Mul, index, stride);
+                            let byte = self.s.m.bin(c, Bin::Add, byte, off);
+                            args.push(self.handle(site, src, false, (11 | u, 0))?);
+                            args.extend([byte, iu]);
                         } else {
                             return Err("a structured buffer of unknown stride");
                         }
@@ -14712,6 +14739,21 @@ impl<'a> Lower<'a> {
                         // Convert the element index to bytes and use a raw view.
                         let stride = self.table_slot_stride(src)?
                             .ok_or("a structured buffer of unknown stride")?;
+                        let byte = self.s.m.bin(c, Bin::Mul, index, stride);
+                        let byte = self.s.m.bin(c, Bin::Add, byte, off);
+                        let h = self.handle(site, src, false, (11 | u, 0))?;
+                        self.s.op(
+                            c,
+                            "rawBufferLoad.f32",
+                            Attr::ReadOnly,
+                            self.s.t.res_ret,
+                            139,
+                            &[h, byte, iu, mask, align],
+                        )
+                    } else if let Some(stride) = Self::built_stride(src)
+                        && !used.is_some_and(|u| u.kind == ResourceType::Cbv)
+                    {
+                        let stride = self.s.m.i32(stride);
                         let byte = self.s.m.bin(c, Bin::Mul, index, stride);
                         let byte = self.s.m.bin(c, Bin::Add, byte, off);
                         let h = self.handle(site, src, false, (11 | u, 0))?;
@@ -15849,6 +15891,23 @@ mod tests {
             prims: vec![],
             mesh_stride: 0,
         })
+    }
+
+    #[test]
+    fn built_buffer_descriptor_exposes_only_explicit_dword_strides() {
+        let address = resource::Address {
+            param: 0,
+            offset: 0,
+            dynamic: None,
+            dynamic2: None,
+        };
+        let built = |bits| resource::Source::Built { address, bits, words: [0; 2] };
+        assert_eq!(super::Lower::built_stride(&built(16 << 16)), Some(16));
+        assert_eq!(super::Lower::built_stride(&built(48 << 16)), Some(48));
+        assert_eq!(super::Lower::built_stride(&built(0)), None);
+        assert_eq!(super::Lower::built_stride(&built(3 << 16)), None);
+        assert_eq!(super::Lower::built_stride(&built(6 << 16)), None);
+        assert_eq!(super::Lower::built_stride(&built(16 << 16 | 1 << 31)), Some(16));
     }
 
     #[test]
