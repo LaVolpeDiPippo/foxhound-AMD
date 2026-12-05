@@ -1280,7 +1280,7 @@ impl<'a> Tracer<'a> {
     fn anywhere(&self, source: &Source) -> bool {
         match source {
             Source::Constant(_) => true,
-            Source::Built { address, .. } => address.dynamic.is_none(),
+            Source::Built { address, .. } => address.dynamic.is_none() && address.dynamic2.is_none(),
             Source::Loaded { load, .. } => {
                 let inst = self.inst(*load);
                 match &inst.fields {
@@ -1291,7 +1291,7 @@ impl<'a> Tracer<'a> {
                         ..
                     } => self
                         .smem_address(inst, base, *offset, soffset)
-                        .is_ok_and(|a| a.dynamic.is_none()),
+                        .is_ok_and(|a| a.dynamic.is_none() && a.dynamic2.is_none()),
                     _ => false,
                 }
             }
@@ -2222,7 +2222,7 @@ impl<'a> Tracer<'a> {
             }
         };
         let a = address(*loads.first()?)?;
-        if a.dynamic.is_some() || loads.iter().any(|&l| address(l) != Some(a)) {
+        if a.dynamic.is_some() || a.dynamic2.is_some() || loads.iter().any(|&l| address(l) != Some(a)) {
             return None;
         }
         // The handle is made where the descriptor is used, from the load's
