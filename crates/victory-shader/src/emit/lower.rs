@@ -7786,6 +7786,25 @@ impl<'a> Lower<'a> {
                     (self.s.m.bin(c, Bin::And, old, nb), None)
                 }
             }
+            "s_pack_ll_b32_b16" | "s_pack_lh_b32_b16" | "s_pack_hh_b32_b16" => {
+                // Pack the selected halfwords of src0 and src1, src0 in
+                // bits 0..15 and src1 in bits 16..31.
+                let (a, b) = (src32(self, 0)?, src32(self, 1)?);
+                let k16 = self.s.m.i32(16);
+                let low_mask = self.s.m.i32(0xFFFF);
+                let low = if name == "s_pack_hh_b32_b16" {
+                    self.s.m.bin(c, Bin::LShr, a, k16)
+                } else {
+                    self.s.m.bin(c, Bin::And, a, low_mask)
+                };
+                let high = if name == "s_pack_ll_b32_b16" {
+                    self.s.m.bin(c, Bin::And, b, low_mask)
+                } else {
+                    self.s.m.bin(c, Bin::LShr, b, k16)
+                };
+                let high = self.s.m.bin(c, Bin::Shl, high, k16);
+                (self.s.m.bin(c, Bin::Or, low, high), None)
+            }
             "s_bfm_b32" => {
                 let (a, b) = (src32(self, 0)?, src32(self, 1)?);
                 let k31 = self.s.m.i32(31);
@@ -15357,6 +15376,17 @@ mod tests {
             vec![buffer],
         )
         .map(|_| ())
+    }
+
+    #[test]
+    fn scalar_halfword_packs_lower() {
+        // SOP2 0x32..=0x34 write a packed dword; the following vector move
+        // and store make the result observable to the lowering pass.
+        for opcode in 0x32u32..=0x34 {
+            let sop = 0x8000_0000 | (opcode << 23) | (12 << 16) | (1 << 8);
+            lowers_valu(&[sop, 0x7E00_020C])
+                .unwrap_or_else(|e| panic!("SOP2 {opcode:#x}: {e}"));
+        }
     }
 
     #[test]
