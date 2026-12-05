@@ -1709,12 +1709,14 @@ mod tests {
         rts0[32..36].copy_from_slice(&36u32.to_le_bytes());
         rts0[44..48].copy_from_slice(&4u32.to_le_bytes());
         let root_blob = victory_shader::emit::graphics::root_signature_container(&rts0);
-        metadata[0x18] = 0x41;
-        metadata[0x18 + 5] = 0; // RootType::Constants
-        metadata[0x18 + 21] = 0; // user-data dword 0
-        metadata[0x18 + 22] = 0; // root-parameter slot 0
+        let mut root_metadata = vec![0u8; 0x18 + 32];
+        root_metadata[..0x18].copy_from_slice(&metadata);
+        root_metadata[0x18] = 0x41;
+        root_metadata[0x18 + 5] = 0; // RootType::Constants
+        root_metadata[0x18 + 21] = 0; // user-data dword 0
+        root_metadata[0x18 + 22] = 0; // root-parameter slot 0
         packet[0x18..0x1c].copy_from_slice(&8u32.to_le_bytes()); // four user SGPRs
-        let with_root = super::fspx_compute_container(&packet, &hash, &code, &metadata, Some(&root_blob)).unwrap();
+        let with_root = super::fspx_compute_container(&packet, &hash, &code, &root_metadata, Some(&root_blob)).unwrap();
         let parsed = victory_shader::Container::parse(&with_root).unwrap();
         let accc = parsed.part(victory_shader::FourCC::ACCC).unwrap();
         assert_eq!(u32::from_le_bytes(accc.data[8..12].try_into().unwrap()), 5);
