@@ -7352,7 +7352,8 @@ impl<'a> Lower<'a> {
             let (lower_count, upper_count) = self.exchange_halves(self.cur, count);
             let (lower_first, upper_first) = self.exchange_halves(self.cur, local_first);
             let c = self.cur;
-            let has_lower = self.s.m.cmp(c, pred::NE, lower_count, self.s.m.i32(0));
+            let zero = self.s.m.i32(0);
+            let has_lower = self.s.m.cmp(c, pred::NE, lower_count, zero);
             (
                 self.s.m.bin(c, Bin::Add, lower_count, upper_count),
                 self.s.m.select(c, has_lower, lower_first, upper_first),
@@ -15738,20 +15739,30 @@ mod tests {
 
     /// Whether a synthetic compute program translates with these input registers.
     fn lowers(words: &[u32], rsrc2: u32) -> Result<(), crate::ShaderError> {
+        lowers_threads(words, rsrc2, [1, 1, 1], false)
+    }
+
+    /// The same with an explicit work-group size and console wave mode.
+    fn lowers_threads(
+        words: &[u32],
+        rsrc2: u32,
+        threads: [u32; 3],
+        wave64: bool,
+    ) -> Result<(), crate::ShaderError> {
         let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         let native = NativeProgram {
             stage: HwStage::Cs,
-            wave64: false,
+            wave64,
             vgprs: 256,
             layout: vec![],
             used: vec![],
             io: StageIo::Cs(ComputeIo {
                 rsrc2,
-                threads: [1, 1, 1],
+                threads,
             }),
             code,
         };
-        let p = ir::build(&native.code, false, 256).unwrap();
+        let p = ir::build(&native.code, wave64, 256).unwrap();
         let st = structure::structure(&p).unwrap();
         let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
         let io = io::raise(&p, &native).unwrap();
@@ -15816,6 +15827,23 @@ mod tests {
             prims: vec![],
             mesh_stride: 0,
         })
+    }
+
+    #[test]
+    fn ds_append_and_consume_use_the_lds_immediate_counter() {
+        // GFX10 DS encodings: APPEND/CONSUME have no VGPR address operand.
+        // Their LDS address is the dword-aligned immediate offset, and the
+        // old counter is returned in the destination VGPR.
+        let append = (0x36 << 26) | (0x3E << 18) | 16;
+        let consume = (0x36 << 26) | (0x3D << 18) | 16;
+        let destination = 12 << 24;
+        lowers_threads(
+            &[append, destination, consume, destination, S_ENDPGM],
+            1 << 15, // 512 bytes of LDS
+            [64, 1, 1],
+            true,
+        )
+        .unwrap_or_else(|e| panic!("LDS append/consume: {e}"));
     }
 
     #[test]
