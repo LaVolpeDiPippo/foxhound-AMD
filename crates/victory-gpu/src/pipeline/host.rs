@@ -1381,7 +1381,10 @@ mod tests {
         assert_eq!((g.depth.StencilReadMask, g.depth.StencilWriteMask), (0xff, 0x80));
         assert_eq!(g.depth.FrontFace.StencilPassOp, D3D12_STENCIL_OP_REPLACE);
         assert_eq!(g.depth.FrontFace.StencilFunc, D3D12_COMPARISON_FUNC_EQUAL);
-        assert_eq!(g.depth.BackFace, g.depth.FrontFace);
+        assert_eq!(g.depth.BackFace.StencilFailOp, D3D12_STENCIL_OP_REPLACE);
+        assert_eq!(g.depth.BackFace.StencilPassOp, D3D12_STENCIL_OP_KEEP);
+        assert_eq!(g.depth.BackFace.StencilDepthFailOp, D3D12_STENCIL_OP_KEEP);
+        assert_eq!(g.depth.BackFace.StencilFunc, D3D12_COMPARISON_FUNC_EQUAL);
         let blend = g.blend.RenderTarget[0];
         assert!(blend.BlendEnable.as_bool());
         assert_eq!(blend.SrcBlend, D3D12_BLEND_SRC_ALPHA);
