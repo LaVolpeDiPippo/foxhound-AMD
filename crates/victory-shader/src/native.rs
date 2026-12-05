@@ -766,13 +766,13 @@ pub(crate) fn graphics_heaps(
         let slot = usize::from(p.slot);
         visibilities.get(..slot).is_some_and(|before| {
             u32::from(p.user_data)
-                == 8 + before.iter().map(|(_, dwords)| *dwords).sum::<u32>()
+                == before.iter().map(|(_, dwords)| *dwords).sum::<u32>()
         })
     };
     if !layout.iter().all(placed) {
         return Vec::new();
     }
-    let params_end = 8u32.saturating_add(params_dwords);
+    let params_end = params_dwords;
     let kinds: Vec<RootType> = [
         (ROOT_RESOURCE_HEAP_INDEXED, RootType::ResourceHeap),
         (ROOT_SAMPLER_HEAP_INDEXED, RootType::SamplerHeap),
