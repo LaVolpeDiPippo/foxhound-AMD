@@ -599,6 +599,7 @@ pub(crate) fn refresh() {
     let (physical, commit) = (status.ullAvailPhys, available_commit(&status));
     AVAILABLE_PHYSICAL.store(physical, Ordering::Relaxed);
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
+    trim::look(physical, status.ullTotalPhys);
     let was = pressured();
     // A separate DXGI signal catches a full non-local segment even when Windows
     // still has a large page-file/commit reserve. Keep the last good sample if
@@ -708,6 +709,102 @@ pub(crate) fn refresh() {
             );
         } else {
             tracing::info!(physical_free_mib = physical >> 20, available_commit_mib = commit >> 20, "host memory pressure cleared");
+        }
+    }
+}
+
+/// Optional low-RAM working-set trim, adapted from victory-lowmem.
+/// Only runs when explicitly enabled and physical RAM is genuinely low. It
+/// waits until pipeline creation has been quiet, because trimming while the
+/// graphics driver maps pipeline cache files can stall the whole title.
+mod trim {
+    use super::{GIB, MIB};
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    static LAST: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    static QUIET_SINCE: AtomicU64 = AtomicU64::new(0);
+
+    fn asked(total: u64) -> Option<(u64, Option<u64>)> {
+        static ASKED: OnceLock<(bool, Option<u64>, Option<u64>)> = OnceLock::new();
+        let (on, mb, set) = *ASKED.get_or_init(|| {
+            let number = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok());
+            let on = std::env::var_os("VICTORY_TRIM").is_some_and(|v| v == "1");
+            let asked = (on, number("VICTORY_TRIM_MB"), number("VICTORY_TRIM_SET_MB"));
+            tracing::info!(on, free_line_mb = ?asked.1, size_line_mb = ?asked.2, "working-set trim (VICTORY_TRIM)");
+            asked
+        });
+        if !on || total == 0 {
+            return None;
+        }
+        let short = mb.map_or((total / 10).clamp(3 * GIB, 8 * GIB), |mb| mb.saturating_mul(MIB));
+        let size = match set {
+            Some(0) => None,
+            Some(mb) => Some(mb.saturating_mul(MIB)),
+            None => Some((total / 5 * 2).clamp(6 * GIB, 20 * GIB)),
+        };
+        Some((short, size))
+    }
+
+    fn working_set() -> u64 {
+        use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+        counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
+        counters.WorkingSetSize as u64
+    }
+
+    /// Called by the once-per-second residency sweep.
+    pub(super) fn look(physical: u64, total: u64) {
+        let Some((line, size)) = asked(total) else { return };
+        let now = crate::host::coarse_ms().max(1);
+        let quiet = if crate::pipeline::making() > 0 {
+            QUIET_SINCE.store(0, Ordering::Relaxed);
+            0
+        } else {
+            let since = QUIET_SINCE.load(Ordering::Relaxed);
+            if since == 0 {
+                QUIET_SINCE.store(now, Ordering::Relaxed);
+                0
+            } else {
+                now.saturating_sub(since)
+            }
+        };
+        let short = physical < line && (quiet >= 10_000 || physical < line / 3);
+        let large = !short && quiet >= 60_000 && size.is_some_and(|limit| working_set() >= limit);
+        if !short && !large {
+            return;
+        }
+        let last = LAST[0].load(Ordering::Relaxed);
+        let rest = if LAST[1].load(Ordering::Relaxed) < 512 * MIB || !short { 120_000 } else { 30_000 };
+        if (last != 0 && now.saturating_sub(last) < rest) || BUSY.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let spawned = std::thread::Builder::new().name("victory-trim".into()).spawn(move || {
+            use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+            use windows_sys::Win32::System::Threading::GetCurrentProcess;
+            let (before, began) = (working_set(), std::time::Instant::now());
+            let ok = unsafe { K32EmptyWorkingSet(GetCurrentProcess()) } != 0;
+            let took_ms = began.elapsed().as_millis() as u64;
+            let free = super::memory_status().map_or(physical, |status| status.ullAvailPhys);
+            tracing::warn!(
+                why = if short { "low physical RAM" } else { "working-set size" },
+                ok,
+                took_ms,
+                free_before_mb = physical / MIB,
+                free_now_mb = free / MIB,
+                working_set_before_mb = before / MIB,
+                working_set_now_mb = working_set() / MIB,
+                "cold working-set pages returned to Windows (VICTORY_TRIM)"
+            );
+            LAST[1].store(free.saturating_sub(physical), Ordering::Relaxed);
+            LAST[0].store(crate::host::coarse_ms().max(1), Ordering::Relaxed);
+            BUSY.store(false, Ordering::Relaxed);
+        });
+        if spawned.is_err() {
+            BUSY.store(false, Ordering::Relaxed);
         }
     }
 }
