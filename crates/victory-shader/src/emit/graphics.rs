@@ -262,9 +262,17 @@ fn infer_with(
     if root_counts.is_none() {
         expand_constants(&mut layout);
     }
-    // The title's register image does not give a vertex-stage user-SGPR
-    // count. Metadata and neighboring root parameters are used instead.
-    let vertex_constant_tail: Option<(u8, u8)> = None;
+    // Without a serialized root signature, the last vertex constants record
+    // names only its first SGPR. Extend it through consecutive SGPRs that the
+    // native program actually reads. The exact RTS0 count, when available,
+    // remains authoritative.
+    let vertex_constant_tail = (root_counts.is_none()
+        && stage == HwStage::Vs
+        && std::env::var_os("VICTORY_GUESS_VERTEX_CONSTANT_TAIL").is_none_or(|v| v != "0"))
+        .then(|| layout.iter().max_by_key(|param| param.user_data))
+        .flatten()
+        .filter(|param| param.root == RootType::Constants)
+        .map(|param| (param.slot, param.user_data));
     let occupied = |layout: &[RootParam], reg: u8| {
         let r = u32::from(reg);
         layout
