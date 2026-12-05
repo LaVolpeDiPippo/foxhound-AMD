@@ -1340,7 +1340,8 @@ mod tests {
 
     #[test]
     fn aco_register_image_recovers_the_console_fixed_graphics_state() {
-        let mut words = vec![0u32; 0x180 / 4];
+        // Four of the user's 48 ACO register images are 380 bytes long.
+        let mut words = vec![0u32; 0x17c / 4];
         words[1] = 4;
         let at = 0xd0 / 4;
         words[at..at + 8].copy_from_slice(&[
