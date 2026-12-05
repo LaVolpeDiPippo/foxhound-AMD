@@ -7383,11 +7383,13 @@ impl<'a> Lower<'a> {
         let previous = self.end_guarded(at, &[(previous, zero)])[0];
 
         let result = if self.exchange.as_ref().is_some_and(|(_, small, _)| !small) {
-            // Exactly one half has the leader. Exchange a presence bit as
-            // well as the old value: zero is a valid counter value.
-            let has = self.s.m.cast(self.cur, Cast::ZExt, leader, i32t);
-            let (lower_has, _) = self.exchange_halves(self.cur, has )?;
-            let (lower_old, upper_old) = self.exchange_halves(self.cur, previous )?;
+            // Broadcast the one lane that performed the atomic before
+            // exchanging the result. exchange_halves requires one uniform
+            // value per host wave; the unselected lanes hold the phi's zero.
+            let (old, present) = self.first_live_lane(previous, Some(leader));
+            let present = self.s.m.cast(self.cur, Cast::ZExt, present, i32t);
+            let (lower_has, _) = self.exchange_halves(self.cur, present)?;
+            let (lower_old, upper_old) = self.exchange_halves(self.cur, old)?;
             let c = self.cur;
             let lower = self.s.m.cmp(c, pred::NE, lower_has, zero);
             self.s.m.select(c, lower, lower_old, upper_old)
