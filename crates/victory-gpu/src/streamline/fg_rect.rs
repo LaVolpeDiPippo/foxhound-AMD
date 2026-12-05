@@ -188,8 +188,16 @@ fn motion_texel(f: DXGI_FORMAT) -> Option<(Texel, u32)> {
 
 fn depth_texel(f: DXGI_FORMAT) -> Option<(Texel, u32)> {
     Some(match f {
-        DXGI_FORMAT_D32_FLOAT | DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_R32_FLOAT => (Texel::Depth32, 4),
-        DXGI_FORMAT_D16_UNORM | DXGI_FORMAT_R16_TYPELESS | DXGI_FORMAT_R16_UNORM => (Texel::Depth16, 2),
+        // D3D12 exposes depth/stencil formats as planes: subresource zero
+        // is the 32-bit depth plane, while the stencil plane follows it.
+        // GetCopyableFootprints/CopyTextureRegion below copy only plane zero.
+        DXGI_FORMAT_R32G8X24_TYPELESS | DXGI_FORMAT_D32_FLOAT_S8X24_UINT
+        | DXGI_FORMAT_D32_FLOAT | DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_R32_FLOAT => {
+            (Texel::Depth32, 4)
+        }
+        DXGI_FORMAT_D16_UNORM | DXGI_FORMAT_R16_TYPELESS | DXGI_FORMAT_R16_UNORM => {
+            (Texel::Depth16, 2)
+        }
         _ => return None,
     })
 }
@@ -509,6 +517,9 @@ impl Bars {
         }
         // Depth (a depth view of it, when it can be one).
         let view = match dd.Format {
+            DXGI_FORMAT_R32G8X24_TYPELESS | DXGI_FORMAT_D32_FLOAT_S8X24_UINT => {
+                Some(DXGI_FORMAT_D32_FLOAT_S8X24_UINT)
+            }
             DXGI_FORMAT_D32_FLOAT | DXGI_FORMAT_R32_TYPELESS => Some(DXGI_FORMAT_D32_FLOAT),
             DXGI_FORMAT_D16_UNORM | DXGI_FORMAT_R16_TYPELESS => Some(DXGI_FORMAT_D16_UNORM),
             _ => None,
@@ -644,6 +655,23 @@ mod tests {
         assert!(h.reset());
         assert_eq!(h.active(), None);
         assert!(!h.reset());
+    }
+
+    #[test]
+    fn d32s8_planar_formats_use_the_depth_plane() {
+        assert_eq!(
+            depth_texel(DXGI_FORMAT_R32G8X24_TYPELESS),
+            Some((Texel::Depth32, 4))
+        );
+        assert_eq!(
+            depth_texel(DXGI_FORMAT_D32_FLOAT_S8X24_UINT),
+            Some((Texel::Depth32, 4))
+        );
+        // A uniform depth plane plus zero motion vectors remains detectable.
+        assert_eq!(
+            detected([(8, 100), (8, 100)], [(8, 100), (8, 100)], 1000),
+            Some((80, 920))
+        );
     }
 
     #[test]
