@@ -3360,7 +3360,7 @@ impl<'a> Lower<'a> {
     /// the number of wavefronts in this work-group (bits 0..5). Do not
     /// synthesize it if the program also observes the first-wave or ordered
     /// append fields, whose values depend on the hardware scheduler.
-    fn group_info(&self, v: Value, register: u8) -> Val {
+    fn group_info(&mut self, v: Value, register: u8) -> Val {
         let mut read = false;
         for block in &self.x.p.blocks {
             if block.phis.iter().any(|phi| phi.args.contains(&v)) {
@@ -15526,7 +15526,7 @@ mod tests {
                 [96, 1, 1],
                 false
             ),
-            Err(ShaderError::Unsupported {
+            Err(crate::ShaderError::Unsupported {
                 what: "the thread-group info SGPR's non-count fields",
                 ..
             })
