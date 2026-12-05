@@ -7386,7 +7386,7 @@ impl<'a> Lower<'a> {
             // Exactly one half has the leader. Exchange a presence bit as
             // well as the old value: zero is a valid counter value.
             let has = self.s.m.cast(self.cur, Cast::ZExt, leader, i32t);
-            let (lower_has, upper_has) = self.exchange_halves(self.cur, has )?;
+            let (lower_has, _) = self.exchange_halves(self.cur, has )?;
             let (lower_old, upper_old) = self.exchange_halves(self.cur, previous )?;
             let c = self.cur;
             let lower = self.s.m.cmp(c, pred::NE, lower_has, zero);
