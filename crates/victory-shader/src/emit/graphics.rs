@@ -246,16 +246,22 @@ fn infer_with(
     } else {
         stage
     };
-    let root_counts = root.and_then(crate::native::root_constant_counts);
-    let (mut layout, used) = metadata_resources(meta, RECORDS, |slot| {
-        Ok(root_counts
-            .as_ref()
-            .and_then(|counts| counts.get(usize::from(slot)).copied().flatten())
-            .unwrap_or(1))
+    let root_counts = root
+        .map(|blob| crate::native::root_constant_counts(blob).ok_or(Malformed("graphics root signature is not a readable RTS0 blob")))
+        .transpose()?;
+    let (mut layout, used) = metadata_resources(meta, RECORDS, |slot| match root_counts.as_ref() {
+        None => Ok(1),
+        Some(counts) => counts
+            .get(usize::from(slot))
+            .copied()
+            .flatten()
+            .ok_or("root constants are not sized by the serialized graphics root signature"),
     })?;
     // The registers the program names: its VGPR count, and what it reads on entry.
     let p = crate::ir::build(code, wave64, 256)?;
-    expand_constants(&mut layout);
+    if root_counts.is_none() {
+        expand_constants(&mut layout);
+    }
     // The title's register image does not give a vertex-stage user-SGPR
     // count. Metadata and neighboring root parameters are used instead.
     let vertex_constant_tail: Option<(u8, u8)> = None;
