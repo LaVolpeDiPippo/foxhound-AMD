@@ -15845,11 +15845,11 @@ mod tests {
         // 96 work-items / wave64 rounds up to two wavefronts.
         lowers_group_info(&[mask, 0x3f, store[0], store[1], store[2], store[3]], [96, 1, 1], true).unwrap();
 
-        // Reads of bit 6 are not a wave-count query and must still be refused.
+        // Bit 6 starts the scheduler-owned ordered-append field.
         assert!(matches!(
             lowers_group_info(&[mask, 0x40, store[0], store[1], store[2], store[3]], [96, 1, 1], false),
             Err(crate::ShaderError::Unsupported {
-                what: "the thread-group info SGPR's non-count fields",
+                what: "the thread-group info SGPR's ordered-append field",
                 ..
             })
         ));
