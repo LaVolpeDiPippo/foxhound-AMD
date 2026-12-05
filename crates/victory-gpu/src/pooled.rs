@@ -362,7 +362,7 @@ fn note_pool_progress() {
 /// Sub-allocates a CPU-visible `WRITE_BACK` `L0` buffer of `size` bytes inside a 16 MiB
 /// pooled `ID3D12Heap`, returning `None` to fall back to a committed buffer when outside cap
 /// or disabled (`VICTORY_BUFFER_POOL=0`).
-pub(crate) fn alloc_pooled_shared(host: &crate::host::Host, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+pub(crate) fn alloc_pooled_shared(host: &crate::host::Host, size: u64, allow_new_block: bool) -> Option<(ID3D12Resource, *mut u8)> {
     if !buffer_pool_on() || size == 0 || size > SHARED_MAX {
         return None;
     }
@@ -380,6 +380,10 @@ pub(crate) fn alloc_pooled_shared(host: &crate::host::Host, size: u64) -> Option
     let (block_id, first_slot, heap, needs_zero) = match existing {
         Some(found) => found,
         None => {
+            // Under low RAM only already-committed pool blocks may serve requests.
+            if !allow_new_block {
+                return None;
+            }
             let desc = D3D12_HEAP_DESC {
                 SizeInBytes: SHARED_BLOCK,
                 Properties: D3D12_HEAP_PROPERTIES {
