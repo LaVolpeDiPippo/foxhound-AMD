@@ -1175,4 +1175,3 @@ fn barycentric_entry_vgprs(p: &Program) -> Vec<u8> {
     out
 }
 
-#[cfg(test)]
