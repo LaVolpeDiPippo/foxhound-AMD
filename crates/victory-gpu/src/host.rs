@@ -13900,7 +13900,10 @@ impl Host {
         crate::fetchmem::buffer(
             total,
             crate::residency::pressured(),
-            |size| self.shared_buffer(size),
+            // Readbacks are required to keep GPU-written title memory coherent.
+            // They may reuse pooled storage or make a progressively smaller
+            // emergency buffer even when speculative host-buffer growth is paused.
+            |size| self.shared_buffer_for_fetch(size),
             || std::thread::sleep(std::time::Duration::from_millis(5)),
         )
         .map(|((buffer, data), size)| (buffer, data as usize, size))
@@ -13920,16 +13923,38 @@ impl Host {
         self.shared_buffer_now(size)
     }
 
-    /// [`Host::shared_buffer`], made now.
+    /// [`Host::shared_buffer`], made now. Ordinary growth is stopped when RAM is low,
+    /// but an already-committed pooled range can still be reused.
     pub(crate) fn shared_buffer_now(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
-        if !crate::residency::host_buffer_growth_allowed() {
-            return None;
+        self.shared_buffer_now_with_policy(size, false)
+    }
+
+    /// A readback of GPU-written title memory cannot be skipped merely because
+    /// speculative allocations have hit the physical-RAM floor. Reuse an existing
+    /// pool range first; otherwise try the step-down size requested by fetchmem.
+    /// A failed emergency size does not arm the global allocation backoff, so the
+    /// next smaller fetch buffer can still be tried.
+    fn shared_buffer_for_fetch(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        if size == crate::ahead::SIZE
+            && let Some(made) = crate::ahead::shared()
+        {
+            return Some(made);
         }
+        self.shared_buffer_now_with_policy(size, true)
+    }
+
+    fn shared_buffer_now_with_policy(&self, size: u64, required_fetch: bool) -> Option<(ID3D12Resource, *mut u8)> {
+        let growth_allowed = required_fetch || crate::residency::host_buffer_growth_allowed();
         MADE[2].fetch_add(1, Ordering::Relaxed);
         MADE[3].fetch_add(size, Ordering::Relaxed);
-        // Placed in a pooled heap (`VICTORY_BUFFER_POOL=1`).
-        if let Some(made) = crate::pooled::alloc_pooled_shared(self, size) {
+        // Existing pooled ranges remain reusable under pressure. Do not make a
+        // fresh 16 MiB pool block for a constrained fetch: let fetchmem's smaller
+        // requested sizes bound the emergency allocation instead.
+        if let Some(made) = crate::pooled::alloc_pooled_shared(self, size, growth_allowed && !required_fetch) {
             return Some(made);
+        }
+        if !growth_allowed {
+            return None;
         }
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_CUSTOM,
@@ -13980,8 +14005,10 @@ impl Host {
         match made {
             Ok(()) => Some((buffer?, data.cast())),
             Err(e) => {
-                crate::residency::allocation_error(&e);
-                tracing::warn!(error = %e, size, "no shared buffer");
+                if !required_fetch {
+                    crate::residency::allocation_error(&e);
+                }
+                tracing::warn!(error = %e, size, required_fetch, "no shared buffer");
                 None
             }
         }
