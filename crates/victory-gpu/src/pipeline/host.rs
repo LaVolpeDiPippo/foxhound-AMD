@@ -1355,7 +1355,7 @@ mod tests {
         // target 1 red; polygon bias 29 and slope scale 1.0.
         words[at - 12] = 0x0020_1a42;
         words[at - 6] = 0x0020_02e7;
-        words[at - 5] = 0x0003_0030;
+        words[at - 5] = 0x0000_3030;
         words[at - 4] = 0x0180_ff00;
         words[at - 3] = 0x0180_ff00;
         words[at - 1] = 0xf000_001f;
