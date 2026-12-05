@@ -1151,21 +1151,27 @@ pub(crate) extern "system" fn create_compute(
     )
 }
 
-/// Rebuilds the DXBC/ACCC container the common shader path expects from
-/// the four blocks of a serialized FSPX compute pipeline (packet, hash,
-/// native code and metadata).
-fn fspx_compute_container(packet: &[u8], hash: &[u8], code: &[u8], metadata: &[u8]) -> Option<Vec<u8>> {
+/// Rebuilds the DXBC/ACCC container expected by the common shader path
+/// from the serialized FSPX packet, hash, code, metadata and original
+/// root-signature blob (RTS0).
+fn fspx_compute_container(
+    packet: &[u8],
+    hash: &[u8],
+    code: &[u8],
+    metadata: &[u8],
+    root: Option<&[u8]>,
+) -> Option<Vec<u8>> {
     const HEADER: usize = 16;
     const ENTRY: usize = 16;
-    const KINDS: [u32; 4] = [0, 1, 6, 7];
     const MAX_PART: usize = 16 << 20;
-    if packet.len() < 0x1c
-        || hash.is_empty()
+    if packet.len() != 0x1c
+        || hash.len() != 0x14
         || code.is_empty()
         || code.len() > MAX_PART
         || !code.len().is_multiple_of(4)
         || metadata.len() < 0x18
         || metadata.len() > MAX_PART
+        || root.is_some_and(|blob| blob.is_empty() || blob.len() > MAX_PART)
     {
         return None;
     }
@@ -1173,12 +1179,15 @@ fn fspx_compute_container(packet: &[u8], hash: &[u8], code: &[u8], metadata: &[u
     if usize::try_from(code_dwords).ok()?.checked_mul(4)? != code.len() {
         return None;
     }
-    let parts: [&[u8]; 4] = [packet, hash, code, metadata];
+    let mut parts: Vec<(u32, &[u8])> = vec![(0, packet), (1, hash), (6, code), (7, metadata)];
+    if let Some(root) = root {
+        parts.push((victory_shader::native::FSPX_ROOT_SIGNATURE, root));
+    }
     let mut fspx = vec![0u8; HEADER + ENTRY * parts.len()];
     fspx[0..4].copy_from_slice(b"FSPX");
     fspx[4..8].copy_from_slice(&1u32.to_le_bytes());
-    fspx[8..12].copy_from_slice(&(parts.len() as u32).to_le_bytes());
-    for (i, (kind, data)) in KINDS.into_iter().zip(parts).enumerate() {
+    fspx[8..12].copy_from_slice(&u32::try_from(parts.len()).ok()?.to_le_bytes());
+    for (i, (kind, data)) in parts.into_iter().enumerate() {
         let offset = fspx.len().checked_add(15)? & !15;
         fspx.resize(offset, 0);
         let entry = HEADER + ENTRY * i;
@@ -1193,22 +1202,7 @@ fn fspx_compute_container(packet: &[u8], hash: &[u8], code: &[u8], metadata: &[u
 
     // Container::parse accepts the DXBC envelope and selects the ACCC part
     // for native_programs(); the native FSPX parser validates the body.
-    const DXBC_HEADER: usize = 0x20;
-    const PART_HEADER: usize = 8;
-    let total = DXBC_HEADER.checked_add(4)?.checked_add(PART_HEADER)?.checked_add(fspx.len())?;
-    let total_u32 = u32::try_from(total).ok()?;
-    let mut container = Vec::with_capacity(total);
-    container.extend_from_slice(b"DXBC");
-    container.extend_from_slice(&[0; 16]);
-    container.extend_from_slice(&1u16.to_le_bytes());
-    container.extend_from_slice(&0u16.to_le_bytes());
-    container.extend_from_slice(&total_u32.to_le_bytes());
-    container.extend_from_slice(&1u32.to_le_bytes());
-    container.extend_from_slice(&(DXBC_HEADER as u32 + 4).to_le_bytes());
-    container.extend_from_slice(b"ACCC");
-    container.extend_from_slice(&fspx_len.to_le_bytes());
-    container.extend_from_slice(&fspx);
-    Some(container)
+    victory_shader::dxbc::build(&[(victory_shader::FourCC::ACCC, &fspx)]).into()
 }
 
 /// Device method 0x218: deserialize a native FSPX compute pipeline. The
@@ -1229,13 +1223,16 @@ pub(crate) extern "system" fn create_compute_serialized(
     // SAFETY: the title's description is read through the same guarded host
     // memory reader used by the unknown-pipeline dump path.
     unsafe { *out = std::ptr::null() };
-    let mut words = [0u8; 96];
+    // The real description is 8 bytes for the root-signature interface,
+    // followed by exactly four (pointer, size) pairs: 0x48 bytes total.
+    let mut words = [0u8; 0x48];
     if !crate::host::read_into(desc, &mut words) {
         return E_INVALIDARG;
     }
     let read_u64 = |at: usize| -> Option<u64> {
         Some(u64::from_le_bytes(words.get(at..at + 8)?.try_into().ok()?))
     };
+    let root_handle = read_u64(0).unwrap_or(0);
     let read_part = |index: usize| -> Option<Vec<u8>> {
         let at = 8usize.checked_add(index.checked_mul(16)?)?;
         let address = read_u64(at)?;
@@ -1251,7 +1248,16 @@ pub(crate) extern "system" fn create_compute_serialized(
     else {
         return E_INVALIDARG;
     };
-    let Some(container) = fspx_compute_container(&packet, &hash, &code, &metadata) else {
+    let root = if root_handle == 0 {
+        None
+    } else {
+        crate::root::blob_of(root_handle as This)
+    };
+    if root_handle != 0 && root.is_none() {
+        tracing::warn!(root = format_args!("{root_handle:#x}"), "serialized compute pipeline refers to an unknown root-signature object");
+        return E_INVALIDARG;
+    }
+    let Some(container) = fspx_compute_container(&packet, &hash, &code, &metadata, root.as_deref()) else {
         return E_INVALIDARG;
     };
     let Ok(parsed) = victory_shader::Container::parse(&container) else {
@@ -1514,12 +1520,35 @@ mod tests {
         let mut metadata = vec![0u8; 0x18];
         metadata[0..4].copy_from_slice(&0x403u32.to_le_bytes());
         metadata[8..12].copy_from_slice(&1u32.to_le_bytes());
-        let bytes = super::fspx_compute_container(&packet, &hash, &code, &metadata).unwrap();
+        let bytes = super::fspx_compute_container(&packet, &hash, &code, &metadata, None).unwrap();
         let container = victory_shader::Container::parse(&bytes).unwrap();
         let accc = container.part(victory_shader::FourCC::ACCC).unwrap();
         let programs = victory_shader::native_programs(accc.data).unwrap();
         assert_eq!(programs.len(), 1);
         assert_eq!(programs[0].stage, victory_shader::HwStage::Cs);
+        assert_eq!(u32::from_le_bytes(accc.data[8..12].try_into().unwrap()), 4);
+
+        // A root signature is an optional fifth FSPX entry, not data after
+        // the four pointer/size pairs in the serialized description.
+        let mut rts0 = vec![0u8; 48];
+        rts0[0..4].copy_from_slice(&1u32.to_le_bytes());
+        rts0[4..8].copy_from_slice(&1u32.to_le_bytes());
+        rts0[8..12].copy_from_slice(&24u32.to_le_bytes());
+        rts0[24..28].copy_from_slice(&1u32.to_le_bytes());
+        rts0[32..36].copy_from_slice(&36u32.to_le_bytes());
+        rts0[44..48].copy_from_slice(&4u32.to_le_bytes());
+        let root_blob = victory_shader::dxbc::build(&[(victory_shader::FourCC::RTS0, &rts0)]);
+        metadata[0x18] = 0x41;
+        metadata[0x18 + 5] = 0; // RootType::Constants
+        metadata[0x18 + 21] = 0; // user-data dword 0
+        metadata[0x18 + 22] = 0; // root-parameter slot 0
+        packet[0x18..0x1c].copy_from_slice(&8u32.to_le_bytes()); // four user SGPRs
+        let with_root = super::fspx_compute_container(&packet, &hash, &code, &metadata, Some(&root_blob)).unwrap();
+        let parsed = victory_shader::Container::parse(&with_root).unwrap();
+        let accc = parsed.part(victory_shader::FourCC::ACCC).unwrap();
+        assert_eq!(u32::from_le_bytes(accc.data[8..12].try_into().unwrap()), 5);
+        let programs = victory_shader::native_programs(accc.data).unwrap();
+        assert_eq!(programs[0].layout.iter().find(|p| p.root == victory_shader::RootType::Constants).map(|p| p.sgprs), Some(4));
     }
 
     /// The stream layout seen in titles' calls: root
