@@ -930,7 +930,19 @@ mod tests {
         assert!(r(false, 4 * GIB, 3 * GIB, 16 * GIB, 32 * GIB));
         // Graded cut (with the switch read as it is in this process: off unless set).
         if pressure_relative() {
-            assert_eq!(prefetch_limit(192 << 20, true, false, false, 0), 96 << 20);
+            assert_eq!(
+                prefetch_limit_with_shared_cap(
+                    192 << 20,
+                    PrefetchPressure {
+                        pressure: true,
+                        critical: false,
+                        limited: false,
+                        staging: 0,
+                        shared_cap: 0,
+                    },
+                ),
+                96 << 20
+            );
         }
     }
 
