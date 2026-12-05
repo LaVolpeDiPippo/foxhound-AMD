@@ -50,7 +50,7 @@ fn image_store_data_slot(dmask: u8, component: u8, d16: bool) -> Option<(u8, boo
         return None;
     }
     let slot = (dmask & ((1 << component) - 1)).count_ones() as u8;
-    Some((if d16 { slot / 2 } else { slot }, d16 && slot % 2 != 0))
+    Some((if d16 { slot / 2 } else { slot }, d16 && !slot.is_multiple_of(2)))
 }
 
 /// How an interpolation evaluates an input channel.
@@ -15101,7 +15101,7 @@ fn interp_mode(kind: Barycentric) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lowered, Numeric, Parts, buffer_format, half_shift, lower};
+    use super::{Lowered, Numeric, Parts, buffer_format, half_shift, image_store_data_slot, lower};
     use crate::native::{
         ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource,
     };
