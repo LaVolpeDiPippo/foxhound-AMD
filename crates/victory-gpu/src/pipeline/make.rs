@@ -266,21 +266,25 @@ impl Pending {
     }
 }
 
-/// Materializes a deserialized graphics pipeline once its real render-target
-/// formats are known. The state is cloned per format signature, leaving the
-/// title-owned serialized description immutable.
+/// Creates a regular worker-queued pipeline for a deserialized graphics
+/// PSO after its actual RTV/DSV formats become known. Each format signature
+/// gets its own Pending and therefore shares the normal compile queue,
+/// timeout budget and shader translation cache.
 #[cfg(windows)]
 pub(super) fn guessed_variant(
-    pending: &Pending,
+    pending: &Arc<Pending>,
     formats: &[u32],
     depth_format: u32,
-) -> Option<HostPipeline> {
+) -> Option<Arc<Pending>> {
     let source = pending.graphics.as_deref()?;
     if !source.guessed {
         return None;
     }
     let state = source.with_target_formats(formats, depth_format);
-    HostPipeline::new(&pending.shaders, Some(&state))
+    Some(Arc::new(Pending::new(
+        pending.shaders.clone(),
+        Some(Box::new(state)),
+    )))
 }
 
 /// Why a pipeline has no host pipeline (diagnostics): left out on purpose
