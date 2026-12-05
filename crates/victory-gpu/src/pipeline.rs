@@ -781,7 +781,9 @@ pub(crate) fn host_pipeline_for_targets<'a>(
         return None;
     }
     let p = pipeline(this);
-    let graphics = p.host.graphics.as_deref()?;
+    let Some(graphics) = p.host.graphics.as_deref() else {
+        return make::ready(&p.host);
+    };
     if !graphics.guessed {
         return make::ready(&p.host);
     }
