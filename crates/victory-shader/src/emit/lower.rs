@@ -5108,11 +5108,11 @@ impl<'a> Lower<'a> {
         let normal_sig = self.s.m.bin(c, Bin::Or, frac, implicit);
         let sig = self.s.m.select(c, exp_zero, frac, normal_sig);
         let normal_base = self.s.m.bin(c, Bin::Sub, exp, self.s.m.i32(127));
-        let base = self.s.m.select(c, exp_zero, self.s.m.i32(-126), normal_base);
+        let base = self.s.m.select(c, exp_zero, self.s.m.i32((-126i32) as u32), normal_base);
 
         // Values outside this range are necessarily zero or infinity even
         // for the smallest subnormal and largest finite input respectively.
-        let low_limit = self.s.m.i32(-512);
+        let low_limit = self.s.m.i32((-512i32) as u32);
         let high_limit = self.s.m.i32(512);
         let too_low = self.s.m.cmp(c, pred::SLT, exponent, low_limit);
         let too_high = self.s.m.cmp(c, pred::SGT, exponent, high_limit);
@@ -5165,7 +5165,7 @@ impl<'a> Lower<'a> {
         let rounded = self.s.m.select(c, shift_too_large, zero, rounded);
         let sub_bits = self.s.m.bin(c, Bin::Or, sign, rounded);
 
-        let normal = self.s.m.cmp(c, pred::SGE, target_exp, self.s.m.i32(-126));
+        let normal = self.s.m.cmp(c, pred::SGE, target_exp, self.s.m.i32((-126i32) as u32));
         let result = self.s.m.select(c, normal, normal_bits, sub_bits);
         let overflow = self.s.m.cmp(c, pred::SGT, target_exp, self.s.m.i32(127));
         let infinity = self.s.m.bin(c, Bin::Or, sign, self.s.m.i32(0x7F80_0000));
