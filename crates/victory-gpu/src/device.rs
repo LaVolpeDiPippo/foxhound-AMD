@@ -346,6 +346,10 @@ fn feature_levels(data: *mut c_void) -> HRESULT {
     }
 }
 
+/// Calls of the graphics and compute deserializers rejected for malformed or unsupported data.
+pub static CREATIONS_REFUSED: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
 /// The host device's state: the console's device is removed when the host's is
 /// (VIctory 13185f5: the default answer, E_NOTIMPL, reads as a lost device).
 extern "system" fn removed_reason(_: This) -> HRESULT {
