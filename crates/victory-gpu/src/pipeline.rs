@@ -1254,9 +1254,9 @@ fn fspx_compute_container(
     let fspx_len = u32::try_from(fspx.len()).ok()?;
     fspx[12..16].copy_from_slice(&fspx_len.to_le_bytes());
 
-    // Container::parse accepts the DXBC envelope and selects the ACCC part
-    // for native_programs(); the native FSPX parser validates the body.
-    victory_shader::dxbc::build(&[(victory_shader::FourCC::ACCC, &fspx)]).into()
+    // Container::parse selects the ACCC part for native_programs(); the
+    // native FSPX parser validates the body.
+    Some(victory_shader::emit::graphics::accc_container(&fspx))
 }
 
 /// Device method 0x218: deserialize a native FSPX compute pipeline. The
