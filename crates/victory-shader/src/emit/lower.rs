@@ -2737,13 +2737,26 @@ impl<'a> Lower<'a> {
     fn section_inst(&mut self, b: usize, i: usize, start: usize) {
         const UNKNOWN: Why = "a whole-wave section step the simulation does not follow";
         let inst = &self.x.p.blocks[b].insts[i];
-        for &(_, w) in &inst.writes {
+        for &(reg, w) in &inst.writes {
             let val = if self.section_out.contains(&w) {
                 let shape = self.sections[&b][&start].shapes.get(&w).copied();
                 let own = self.own_bits.totals.contains(&w);
                 match shape.ok_or(UNKNOWN).and_then(|sh| self.shape(sh, own)) {
                     Ok(x) => Val::I32(x),
-                    Err(why) => Val::Missing(why),
+                    Err(why) => {
+                        tracing::warn!(
+                            stage = ?self.x.native.stage,
+                            opcode = inst.name(),
+                            byte_offset = inst.machine.offset,
+                            section_start = self.x.p.blocks[b].insts[start].machine.offset,
+                            destination = ?reg,
+                            reason = why,
+                            reads = ?inst.reads,
+                            writes = ?inst.writes,
+                            "whole-wave shader section could not be reconstructed"
+                        );
+                        Val::Missing(why)
+                    }
                 }
             } else {
                 Val::Missing(UNKNOWN)
