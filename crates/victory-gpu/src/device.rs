@@ -351,9 +351,8 @@ thread_local! {
     static REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Refused creations ([`unknown_pipeline`]) that the same thread followed with a creation by a
-/// method that is written, before any other refused one: the title making that pipeline the
-/// other way, if they are as many as the refused ones.
+/// Refused `0x1c8` creations ([`unknown_pipeline`]) that the same thread followed with a
+/// creation by a method that is implemented, before another refused call.
 static FOLLOWED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// A pipeline is being created by a method that is written.
@@ -369,27 +368,31 @@ pub(crate) fn created_deserialized_pipeline() {
     REFUSED.set(false);
 }
 
-/// What is known of them since 2026-11-29 (diagnostics build, the lines below and
-/// `VICTORY_DUMP_UNKNOWN_PIPELINES`): both are called in the title's first seconds only, 0x1c8
-/// 16,384 times or more and 0x218 2,048 or more, never while a scene plays. 0x218's description
-/// is 96 bytes: the root signature, four (address, length) pairs (28 bytes, 20 bytes, the
-/// shader's machine code, its metadata), two addresses and a 64-bit hash; nearly every call is
-/// followed on the same thread by a creation through a method that is written (2,038 of 2,048),
-/// so the title makes those pipelines the other way. 0x1c8's is the root signature and six pairs:
-/// 388 bytes of the console GPU's register state, an input layout with its semantic names (188
-/// bytes for POSITION, COLOR, TEXCOORD), and machine code and metadata of two shaders; it is not
-/// followed at once (42 of the first 8,192), but the interface drawn with that vertex layout is
-/// drawn, by pipelines made the usual way: made again when first drawn with, by all that is seen.
+/// What was observed in the title's first seconds (diagnostics and
+/// `VICTORY_DUMP_UNKNOWN_PIPELINES`): `0x218` is a serialized native compute
+/// pipeline. Its 96-byte description contains the root signature and four
+/// (address, length) pairs: a 28-byte FSPX packet, a 20-byte hash, GFX10 code
+/// and metadata. That path is now implemented below in
+/// `pipeline::create_compute_serialized`, which validates the FSPX payload
+/// and creates a real host pipeline.
+/// 
+/// `0x1c8` remains the only unknown pipeline method. Its description
+/// contains the root signature and six pairs: a 388-byte console GPU register
+/// image, an input layout with semantic names (POSITION, COLOR, TEXCOORD),
+/// and code/metadata for two graphics stages. The register image is enough
+/// to identify the shader stages and much of the fixed-function state, but
+/// does not provide the active host render-target/depth formats. D3D12 bakes
+/// those formats into a graphics PSO, so returning a default or format-less
+/// PSO here would not be a valid substitute. Existing captures showed the
+/// UI path recreating these pipelines through the ordinary graphics method
+/// when first bound; this method remains E_NOTIMPL until a format-aware
+/// variant path can be made without handing the title a fake object.
 ///
-/// Device methods 0x1c8 and 0x218 (`SLOT`). A title calls both as
-/// `(this, description, interface id, out)`, asks for `ID3D12PipelineState`, and on success keeps the
-/// object `out` names and draws with it; on failure it goes without that
-/// pipeline, silently. What the descriptions hold is not known: the calls
-/// fail as they always did, with `out` null, and the first ones log the
-/// description's words and what its first word points at, so that the two
-/// methods can be written.
-/// shortcut: not implemented. Answering `S_OK` here without making the
-/// pipeline would hand the title whatever its stack held as an object.
+/// Only this method is still counted/dumped as unknown. A title calls it as
+/// `(this, description, interface id, out)` and asks for an
+/// `ID3D12PipelineState`; on failure it silently goes without the pipeline.
+/// Never answer `S_OK` without creating a real object: that would hand the
+/// title whatever its stack held as an object.
 extern "system" fn unknown_pipeline<const SLOT: usize>(
     _: This,
     desc: *const u8,
@@ -494,9 +497,8 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
     E_NOTIMPL
 }
 
-/// Calls of the two pipeline creation methods that are not implemented,
-/// since the start: slot 0x1c8, slot 0x218. For the streaming log's E line
-/// (`victory_hle`), which says once a second what the title was refused.
+/// Calls of the still-unimplemented `0x1c8` graphics deserializer, since
+/// the start. The `0x218` compute deserializer has its own implementation.
 pub static CREATIONS_REFUSED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// The host device's state: the console's device is removed when the host's is
