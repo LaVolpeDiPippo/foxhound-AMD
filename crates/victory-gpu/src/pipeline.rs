@@ -1266,8 +1266,10 @@ pub(crate) extern "system" fn create_compute_serialized(
     // SAFETY: the title's description is read through the same guarded host
     // memory reader used by the unknown-pipeline dump path.
     unsafe { *out = std::ptr::null() };
-    // The real description is 8 bytes for the root-signature interface,
-    // followed by exactly four (pointer, size) pairs: 0x48 bytes total.
+    // The consumed prefix is 8 bytes for the root-signature interface,
+    // followed by four (pointer, size) pairs (0x48 bytes). The serialized
+    // structure also has trailing opaque identity/hash fields that this
+    // shader reconstruction path does not need.
     let mut words = [0u8; 0x48];
     if !crate::host::read_into(desc, &mut words) {
         return refused_deserialization(1);
