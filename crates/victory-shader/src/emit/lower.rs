@@ -4474,10 +4474,10 @@ impl<'a> Lower<'a> {
                 let base_hi = self.i32_of(
                     inst.read(Reg::S(code + 1)).ok_or("a global scalar base")?
                 )?;
-                let offset = word(self, 0)?;
+                let vector_offset = word(self, 0)?;
                 let zero = self.s.m.i32(0);
                 let (offset_lo, offset_hi) =
-                    self.address_plus(offset, zero, i32::from(*offset));
+                    self.address_plus(vector_offset, zero, i32::from(*offset));
                 let sum = self.s.m.bin(self.cur, Bin::Add, base_lo, offset_lo);
                 let wrapped = self.s.m.cmp(self.cur, pred::IULT, sum, base_lo);
                 let carry = self.s.m.cast(self.cur, Cast::ZExt, wrapped, self.s.t.i32);
