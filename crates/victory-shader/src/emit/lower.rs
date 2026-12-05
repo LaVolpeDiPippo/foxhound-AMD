@@ -9794,11 +9794,25 @@ impl<'a> Lower<'a> {
             return Ok(());
         }
         if let Some(rest) = name.strip_prefix("v_cmp_").or(name.strip_prefix("v_cmpx_")) {
-            let r = if v.dpp.is_some() {
-                Err("a compare with DPP")
+            let r = if let Some(dpp) = v.dpp {
+                match self.dpp(inst, dpp) {
+                    // With no DPP write mask, the comparison runs in every
+                    // lane, using the permuted first source just like a VALU.
+                    Ok((source, None)) => {
+                        self.src0 = Some(source);
+                        let result = self.compare(inst, rest);
+                        self.src0 = None;
+                        result
+                    }
+                    // A partial DPP write mask must preserve the previous
+                    // VCC bits in disabled lanes; do not silently zero them.
+                    Ok((_, Some(_))) => Err("a compare with a DPP write mask"),
+                    Err(why) => Err(why),
+                }
             } else {
                 self.compare(inst, rest)
             };
+            self.src0 = None;
             if let Err(why) = r {
                 for &(_, w) in &inst.writes {
                     self.lane_fail.insert(w, why);
