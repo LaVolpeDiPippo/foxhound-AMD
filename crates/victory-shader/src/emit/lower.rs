@@ -3430,8 +3430,6 @@ impl<'a> Lower<'a> {
                             let end = offset.saturating_add(width);
                             let field = if width == 0 || end > 32 {
                                 u32::MAX
-                            } else if width == 32 {
-                                u32::MAX
                             } else {
                                 (((1u64 << width) - 1) << offset) as u32
                             };
@@ -3467,19 +3465,12 @@ impl<'a> Lower<'a> {
             // wave64, so both halves receive the same wave id.
             let thread = self.console_thread();
             let size = self.s.m.i32(self.wave());
-            let wave_id = self.s.m.bin(self.s.entry, Bin::UDiv, thread, size);
+            let full_id = self.s.m.bin(self.s.entry, Bin::UDiv, thread, size);
             let low_five = self.s.m.i32(0x1F);
-            let wave_id = self.s.m.bin(self.s.entry, Bin::And, wave_id, low_five);
+            let wave_id = self.s.m.bin(self.s.entry, Bin::And, full_id, low_five);
             let shift = self.s.m.i32(20);
             let wave_bits = self.s.m.bin(self.s.entry, Bin::Shl, wave_id, shift);
             info = self.s.m.bin(self.s.entry, Bin::Or, info, wave_bits);
-
-            let full_id = self.s.m.bin(
-                self.s.entry,
-                Bin::UDiv,
-                thread,
-                size,
-            );
             let zero = self.s.m.i32(0);
             let first = self.s.m.cmp(self.s.entry, pred::EQ, full_id, zero);
             let first = self.s.m.cast(self.s.entry, Cast::ZExt, first, self.s.t.i32);
