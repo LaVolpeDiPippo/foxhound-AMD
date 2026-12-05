@@ -4783,21 +4783,18 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    /// A scalar bitwise mask can be read as data without balloting the result:
-    /// its operands already give the complete dwords, including lanes elsewhere.
+    /// A scalar operation on a lane mask can be read as data without
+    /// balloting it: scalar ALU instructions see the complete source dwords,
+    /// including bits belonging to lanes outside the current EXEC. Reuse the
+    /// normal SOP lowering so arithmetic, shifts, bitfield operations and
+    /// bitwise operations all keep their exact scalar semantics. SOP lowering
+    /// itself refuses control-register writes and operations it cannot model.
     fn scalar_mask_dword(&mut self, block: usize, lo: Value, word: Value) -> Option<V> {
         let inst = self.x.p.blocks[block]
             .insts
             .iter()
             .find(|i| i.writes.iter().any(|w| w.1 == lo))?;
-        let name = inst.name().strip_prefix("s_")?;
-        let op = name
-            .strip_suffix("_b32")
-            .or_else(|| name.strip_suffix("_b64"))?;
-        if !matches!(
-            op,
-            "mov" | "not" | "and" | "or" | "xor" | "andn2" | "orn2" | "nand" | "nor" | "xnor"
-        ) {
+        if !matches!(inst.fields, Fields::Sop { .. }) || inst.write(Reg::S(EXEC)).is_some() {
             return None;
         }
         let at = if block == self.cur_ir {
