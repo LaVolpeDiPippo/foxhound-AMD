@@ -681,9 +681,157 @@ fn root_constant_counts(blob: &[u8]) -> Option<Vec<Option<u32>>> {
     root_signature_parameters(blob).map(|p| p.1)
 }
 
+/// Root parameters and used descriptor ranges in the tagged FSPX-style metadata
+/// records used by serialized graphics PS/VS programs. The header occupies the first
+/// 0x10 bytes; records are 32 bytes and end at a 0x43 tag.
+pub(crate) fn metadata_resources(
+    meta: &[u8],
+    first: usize,
+    constants: impl Fn(u8) -> Result<u32, &'static str>,
+) -> Result<(Vec<RootParam>, Vec<UsedResource>), ShaderError> {
+    let mut layout = Vec::<RootParam>::new();
+    let mut used = Vec::<UsedResource>::new();
+    for e in meta.get(first..).unwrap_or(&[]).as_chunks::<32>().0 {
+        match e[0] {
+            0x41 => {}
+            0x42 => continue,
+            0x43 => break,
+            _ => return Err(Malformed("unknown graphics metadata record")),
+        }
+        let root = RootType::from_raw(u32::from(e[5]));
+        let u = UsedResource {
+            kind: match e[4] {
+                0 => ResourceType::Srv,
+                1 => ResourceType::Sampler,
+                2 => ResourceType::Cbv,
+                3 => ResourceType::Uav,
+                n => ResourceType::Other(n),
+            },
+            root,
+            table_offset_dwords: u32::from_le_bytes(e[8..12].try_into().unwrap()),
+            lower_bound: u32::from_le_bytes(e[12..16].try_into().unwrap()),
+            stride: 0,
+            dwords: e[20],
+            user_data: e[21],
+            slot: e[22],
+        };
+        let sgprs = match root {
+            RootType::Table => 1,
+            RootType::Descriptor => 2,
+            RootType::Constants => constants(u.slot)
+                .map_err(|_| Malformed("graphics root constants are not sized"))?,
+            RootType::ImmediateSampler => 0,
+            RootType::ResourceHeap | RootType::SamplerHeap => {
+                return Err(Malformed("graphics metadata has an unresolved indexed heap"));
+            }
+            RootType::Other(_) => return Err(Malformed("graphics metadata has an unknown root type")),
+        };
+        if sgprs > 0 && !layout.iter().any(|p| p.slot == u.slot) {
+            layout.push(RootParam {
+                root,
+                table_offset_dwords: 0,
+                sgprs,
+                base_register: u.lower_bound,
+                user_data: u.user_data,
+                slot: u.slot,
+            });
+        }
+        used.push(u);
+    }
+    Ok((layout, used))
+}
+
+/// Adds the descriptor heaps a directly-indexing graphics root signature places
+/// after its root parameters. All parameters must be visible to every stage and
+/// their metadata positions must agree with the serialized signature.
+pub(crate) fn graphics_heaps(
+    blob: &[u8],
+    layout: &[RootParam],
+    user_sgprs: Option<u8>,
+) -> Vec<(u8, RootType)> {
+    let Some(data) = root_signature_data(blob) else { return Vec::new() };
+    let (Some(flags), Some((params_dwords, visibilities))) = (
+        u32_at(data, 20).ok(),
+        root_signature_parameters_with_visibility(data),
+    ) else {
+        return Vec::new();
+    };
+    if visibilities.iter().any(|(visibility, _)| *visibility != 0) {
+        return Vec::new();
+    }
+    let placed = |p: &RootParam| {
+        let slot = usize::from(p.slot);
+        visibilities.get(..slot).is_some_and(|before| {
+            u32::from(p.user_data)
+                == 8 + before.iter().map(|(_, dwords)| *dwords).sum::<u32>()
+        })
+    };
+    if !layout.iter().all(placed) {
+        return Vec::new();
+    }
+    let params_end = 8u32.saturating_add(params_dwords);
+    let kinds: Vec<RootType> = [
+        (ROOT_RESOURCE_HEAP_INDEXED, RootType::ResourceHeap),
+        (ROOT_SAMPLER_HEAP_INDEXED, RootType::SamplerHeap),
+    ]
+    .into_iter()
+    .filter(|(flag, _)| flags & flag != 0)
+    .map(|(_, kind)| kind)
+    .collect();
+    let count = kinds.len() as u32;
+    let user_count = match user_sgprs {
+        Some(n) => u32::from(n),
+        None => params_end.saturating_add(count),
+    };
+    if params_end.checked_add(count) != Some(user_count) || user_count > 32 {
+        return Vec::new();
+    }
+    let held = |d: u8| layout.iter().any(|p| {
+        let d = u32::from(d);
+        d >= u32::from(p.user_data) && d < u32::from(p.user_data) + p.sgprs
+    });
+    let mut heaps = Vec::with_capacity(kinds.len());
+    for (i, root) in kinds.into_iter().enumerate() {
+        let Some(user_data) = u8::try_from(params_end + i as u32).ok() else {
+            return Vec::new();
+        };
+        if held(user_data) {
+            return Vec::new();
+        }
+        heaps.push((user_data, root));
+    }
+    heaps
+}
+
+/// Root signature parameter visibility and DWORD count, in serialized slot order.
+fn root_signature_parameters_with_visibility(data: &[u8]) -> Option<(u32, Vec<(u32, u32)>)> {
+    let count = usize::try_from(u32_at(data, 4).ok()?.min(256)).ok()?;
+    let offset = usize::try_from(u32_at(data, 8).ok()?).ok()?;
+    let mut total = 0u32;
+    let mut params = Vec::with_capacity(count);
+    for i in 0..count {
+        let at = offset.checked_add(12usize.checked_mul(i)?)?;
+        let kind = u32_at(data, at).ok()?;
+        let visibility = u32_at(data, at + 4).ok()?;
+        let body = usize::try_from(u32_at(data, at + 8).ok()?).ok()?;
+        let dwords = match kind {
+            0 => 1,
+            1 => u32_at(data, body.checked_add(8)?).ok()?,
+            2..=4 => 2,
+            _ => return None,
+        };
+        if dwords == 0 || dwords > 64 {
+            return None;
+        }
+        total = total.checked_add(dwords)?;
+        params.push((visibility, dwords));
+    }
+    Some((total, params))
+}
+
 /// Widen metadata's one-dword guess where the next root parameter proves
 /// that a constants block occupies more than one user SGPR.
-fn expand_constants(layout: &mut [RootParam]) {
+pub(crate) fn expand_constants(layout: &mut [RootParam]) {
     for i in 0..layout.len() {
         if layout[i].root != RootType::Constants {
             continue;
