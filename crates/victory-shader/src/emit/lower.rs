@@ -3295,6 +3295,7 @@ impl<'a> Lower<'a> {
                     continue;
                 }
                 Reg::S(n) => match io_inputs.get(&v) {
+                    Some(Input::GroupInfo) => self.group_info(v, n),
                     Some(&input) => self.input(input),
                     // Above the SGPRs the hardware initializes, a register
                     // holds what the last wave left, so no program depends
@@ -3353,6 +3354,54 @@ impl<'a> Lower<'a> {
             }
         }
         packer
+    }
+
+    /// The work-group info SGPR has an exact, reconstructible low field:
+    /// the number of wavefronts in this work-group (bits 0..5). Do not
+    /// synthesize it if the program also observes the first-wave or ordered
+    /// append fields, whose values depend on the hardware scheduler.
+    fn group_info(&self, v: Value, register: u8) -> Val {
+        let mut read = false;
+        for block in &self.x.p.blocks {
+            if block.phis.iter().any(|phi| phi.args.contains(&v)) {
+                return Val::Missing("the thread-group info SGPR's non-count fields");
+            }
+            for inst in &block.insts {
+                if !inst.reads.iter().any(|(_, value)| *value == v) {
+                    continue;
+                }
+                read = true;
+                let Fields::Sop { src, .. } = &inst.fields else {
+                    return Val::Missing("the thread-group info SGPR's non-count fields");
+                };
+                let is_info = |operand: &Operand| matches!(
+                    operand,
+                    Operand::Scalar { code, .. } if *code == register
+                );
+                let count_mask = src.iter().any(|operand| {
+                    matches!(operand, Operand::Literal(0x3f))
+                });
+                let count_extract = src.first().is_some_and(is_info)
+                    && matches!(src.get(1), Some(Operand::Literal(0x0006_0000)));
+                let masked = inst.name() == "s_and_b32"
+                    && src.iter().any(is_info)
+                    && count_mask;
+                let extracted = inst.name() == "s_bfe_u32" && count_extract;
+                if !masked && !extracted {
+                    return Val::Missing("the thread-group info SGPR's non-count fields");
+                }
+            }
+        }
+        let Some([x, y, z]) = self.s.threads else {
+            return Val::Missing("the thread-group info SGPR outside compute");
+        };
+        if !read {
+            return Val::Missing("the thread-group info SGPR's non-count fields");
+        }
+        let total = u64::from(x) * u64::from(y) * u64::from(z);
+        let wave = u64::from(self.wave());
+        let count = total.div_ceil(wave) as u32 & 0x3f;
+        Val::I32(self.s.m.i32(count))
     }
 
     fn input(&mut self, input: Input) -> Val {
@@ -15423,6 +15472,72 @@ mod tests {
             user_data,
             slot,
         }
+    }
+
+    /// Lowers a compute program with work-group info SGPR enabled.
+    fn lowers_group_info(
+        words: &[u32],
+        threads: [u32; 3],
+        wave64: bool,
+    ) -> Result<Lowered, crate::ShaderError> {
+        let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64,
+            vgprs: 256,
+            layout: vec![],
+            used: vec![],
+            io: StageIo::Cs(ComputeIo {
+                // Two user SGPRs, then the work-group info SGPR at s2.
+                rsrc2: (1 << 10) | (2 << 1),
+                threads,
+            }),
+            code,
+        };
+        let p = ir::build(&native.code, wave64, 256).unwrap();
+        let st = structure::structure(&p).unwrap();
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st))?;
+        let io = io::raise(&p, &native).unwrap();
+        lower(&Parts {
+            native: &native,
+            p: &p,
+            st: &st,
+            io: &io,
+            res: &res,
+            inputs: vec![],
+            outputs: vec![],
+            prims: vec![],
+            mesh_stride: 0,
+        })
+    }
+
+    #[test]
+    fn thread_group_wave_count_is_synthesized_only_when_masked() {
+        // s_and_b32 s3, s2, 0x3f; s2 is the work-group info SGPR.
+        let mask = 0x8000_0000 | (0x00e << 23) | (3 << 16) | (255 << 8) | 2;
+        lowers_group_info(&[mask, 0x3f, S_ENDPGM], [96, 1, 1], false).unwrap();
+        // 96 work-items / wave64 rounds up to two wavefronts.
+        lowers_group_info(&[mask, 0x3f, S_ENDPGM], [96, 1, 1], true).unwrap();
+
+        // Reads of bit 6 are not a wave-count query and must still be refused.
+        assert!(matches!(
+            lowers_group_info(
+                &[mask, 0x40, S_ENDPGM],
+                [96, 1, 1],
+                false
+            ),
+            Err(ShaderError::Unsupported {
+                what: "the thread-group info SGPR's non-count fields",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn thread_group_wave_count_bfe_uses_the_low_six_bits() {
+        // s_bfe_u32 s3, s2, 0x0006_0000; offset=0, width=6.
+        let bfe = 0x8000_0000 | (0x027 << 23) | (3 << 16) | (255 << 8) | 2;
+        lowers_group_info(&[bfe, 0x0006_0000, S_ENDPGM], [65, 1, 1], false).unwrap();
     }
 
     /// Lowers a one-thread compute program that copies four root constants
