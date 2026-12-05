@@ -4452,8 +4452,8 @@ impl<'a> Lower<'a> {
         else {
             unreachable!()
         };
-        if *lds || !matches!(saddr, None | Some(Operand::Scalar { code: NULL, .. })) {
-            return Err("a global address with a scalar base");
+        if *lds {
+            return Err("a global address to LDS");
         }
         let Some(Operand::Vector { reg: areg, .. }) = *addr else {
             return Err("a global address not in VGPRs");
@@ -4462,8 +4462,34 @@ impl<'a> Lower<'a> {
             let v = inst.read(Reg::V(areg + k)).ok_or("a global address")?;
             l.i32_of(v)
         };
-        let base = (word(self, 0)?, word(self, 1)?);
-        let (lo, hi) = self.address_plus(base.0, base.1, i32::from(*offset));
+        let (lo, hi) = match *saddr {
+            Some(Operand::Scalar { code, .. }) if code != NULL => {
+                // In the scalar-base FLAT form, the SGPR pair is the 64-bit
+                // base and the first VGPR is a wrapping 32-bit byte offset.
+                // Add the instruction immediate to that offset first, then
+                // propagate both its carry and the base+offset carry.
+                let base_lo = self.i32_of(
+                    inst.read(Reg::S(code)).ok_or("a global scalar base")?
+                )?;
+                let base_hi = self.i32_of(
+                    inst.read(Reg::S(code + 1)).ok_or("a global scalar base")?
+                )?;
+                let offset = word(self, 0)?;
+                let zero = self.s.m.i32(0);
+                let (offset_lo, offset_hi) =
+                    self.address_plus(offset, zero, i32::from(*offset));
+                let sum = self.s.m.bin(self.cur, Bin::Add, base_lo, offset_lo);
+                let wrapped = self.s.m.cmp(self.cur, pred::IULT, sum, base_lo);
+                let carry = self.s.m.cast(self.cur, Cast::ZExt, wrapped, self.s.t.i32);
+                let high = self.s.m.bin(self.cur, Bin::Add, base_hi, offset_hi);
+                let high = self.s.m.bin(self.cur, Bin::Add, high, carry);
+                (sum, high)
+            }
+            _ => {
+                let base = (word(self, 0)?, word(self, 1)?);
+                self.address_plus(base.0, base.1, i32::from(*offset))
+            }
+        };
         let guard = self.guard(b, i)?;
         let (i32t, res, void) = (self.s.t.i32, self.s.t.res_ret, self.s.t.void);
         let iu = self.s.m.undef(i32t);
