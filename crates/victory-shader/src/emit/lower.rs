@@ -5083,6 +5083,100 @@ impl<'a> Lower<'a> {
         )
     }
 
+    /// IEEE-754 ldexp for binary32. Normal values only change their exponent;
+    /// subnormal results are rounded to nearest, ties to even. Work in integer
+    /// bits so denormals and very large/small exponents do not depend on the
+    /// host driver's exp2 implementation.
+    fn ldexp_f32(&mut self, value: V, exponent: V) -> V {
+        let c = self.cur;
+        let (zero, one) = (self.s.m.i32(0), self.s.m.i32(1));
+        let (sign_mask, frac_mask, implicit) = (
+            self.s.m.i32(0x8000_0000),
+            self.s.m.i32(0x007F_FFFF),
+            self.s.m.i32(0x0080_0000),
+        );
+        let bits = self.as_int(value);
+        let sign = self.s.m.bin(c, Bin::And, bits, sign_mask);
+        let exp = self.s.m.bin(c, Bin::LShr, bits, self.s.m.i32(23));
+        let exp = self.s.m.bin(c, Bin::And, exp, self.s.m.i32(0xFF));
+        let frac = self.s.m.bin(c, Bin::And, bits, frac_mask);
+        let exp_zero = self.s.m.cmp(c, pred::EQ, exp, zero);
+        let special = self.s.m.cmp(c, pred::EQ, exp, self.s.m.i32(0xFF));
+        let fraction_zero = self.s.m.cmp(c, pred::EQ, frac, zero);
+        let is_zero = self.s.m.bin(c, Bin::And, exp_zero, fraction_zero);
+
+        let normal_sig = self.s.m.bin(c, Bin::Or, frac, implicit);
+        let sig = self.s.m.select(c, exp_zero, frac, normal_sig);
+        let normal_base = self.s.m.bin(c, Bin::Sub, exp, self.s.m.i32(127));
+        let base = self.s.m.select(c, exp_zero, self.s.m.i32(-126), normal_base);
+
+        // Values outside this range are necessarily zero or infinity even
+        // for the smallest subnormal and largest finite input respectively.
+        let low_limit = self.s.m.i32(-512);
+        let high_limit = self.s.m.i32(512);
+        let too_low = self.s.m.cmp(c, pred::SLT, exponent, low_limit);
+        let too_high = self.s.m.cmp(c, pred::SGT, exponent, high_limit);
+        let low_clamped = self.s.m.select(c, too_low, low_limit, exponent);
+        let e = self.s.m.select(c, too_high, high_limit, low_clamped);
+
+        // Highest set bit of the 24-bit significand (0 for zero). A short
+        // fixed scan keeps the result valid for subnormal inputs too.
+        let mut top = zero;
+        for bit in 0..24u32 {
+            let at = self.s.m.i32(1u32 << bit);
+            let set = self.s.m.bin(c, Bin::And, sig, at);
+            let set = self.s.m.cmp(c, pred::NE, set, zero);
+            top = self.s.m.select(c, set, self.s.m.i32(bit), top);
+        }
+        let scaled_base = self.s.m.bin(c, Bin::Add, base, e);
+        let scaled_top = self.s.m.bin(c, Bin::Add, scaled_base, top);
+        let target_exp = self.s.m.bin(c, Bin::Sub, scaled_top, self.s.m.i32(23));
+
+        // Normal result: shift the significand so its leading bit is bit 23.
+        let left = self.s.m.bin(c, Bin::Sub, self.s.m.i32(23), top);
+        let normalized = self.s.m.bin(c, Bin::Shl, sig, left);
+        let normalized = self.s.m.bin(c, Bin::And, normalized, frac_mask);
+        let encoded_exp = self.s.m.bin(c, Bin::Add, target_exp, self.s.m.i32(127));
+        let encoded_exp = self.s.m.bin(c, Bin::Shl, encoded_exp, self.s.m.i32(23));
+        let normal_bits = self.s.m.bin(c, Bin::Or, sign, encoded_exp);
+        let normal_bits = self.s.m.bin(c, Bin::Or, normal_bits, normalized);
+
+        // Subnormal result is sig * 2^(-shift) in units of 2^-149.
+        let shift_base = self.s.m.bin(c, Bin::Add, scaled_base, self.s.m.i32(126));
+        let shift = self.s.m.bin(c, Bin::Sub, zero, shift_base);
+        let shift_too_small = self.s.m.cmp(c, pred::SLT, shift, one);
+        let shift_too_large = self.s.m.cmp(c, pred::SGT, shift, self.s.m.i32(24));
+        let shift = self.s.m.select(c, shift_too_small, one, shift);
+        let shift = self.s.m.select(c, shift_too_large, self.s.m.i32(24), shift);
+        let right = self.s.m.bin(c, Bin::LShr, sig, shift);
+        let below = self.s.m.bin(c, Bin::Sub, shift, one);
+        let half_place = self.s.m.bin(c, Bin::Shl, one, below);
+        let half_bit = self.s.m.bin(c, Bin::And, sig, half_place);
+        let half = self.s.m.cmp(c, pred::NE, half_bit, zero);
+        let low_mask = self.s.m.bin(c, Bin::Sub, half_place, one);
+        let remainder = self.s.m.bin(c, Bin::And, sig, low_mask);
+        let sticky = self.s.m.cmp(c, pred::NE, remainder, zero);
+        let odd_bit = self.s.m.bin(c, Bin::And, right, one);
+        let odd = self.s.m.cmp(c, pred::NE, odd_bit, zero);
+        let tie = self.s.m.bin(c, Bin::Or, sticky, odd);
+        let round = self.s.m.bin(c, Bin::And, half, tie);
+        let round = self.s.m.cast(c, Cast::ZExt, round, self.s.t.i32);
+        let rounded = self.s.m.bin(c, Bin::Add, right, round);
+        let rounded = self.s.m.select(c, shift_too_large, zero, rounded);
+        let sub_bits = self.s.m.bin(c, Bin::Or, sign, rounded);
+
+        let normal = self.s.m.cmp(c, pred::SGE, target_exp, self.s.m.i32(-126));
+        let result = self.s.m.select(c, normal, normal_bits, sub_bits);
+        let overflow = self.s.m.cmp(c, pred::SGT, target_exp, self.s.m.i32(127));
+        let infinity = self.s.m.bin(c, Bin::Or, sign, self.s.m.i32(0x7F80_0000));
+        let result = self.s.m.select(c, overflow, infinity, result);
+        let result = self.s.m.select(c, too_high, infinity, result);
+        let result = self.s.m.select(c, too_low, sign, result);
+        let result = self.s.m.select(c, is_zero, bits, result);
+        let result = self.s.m.select(c, special, bits, result);
+        self.as_float(result)
+    }
+
     /// `f` as an f16 in the low bits, rounded toward zero: the nearest-even
     /// conversion, one step back toward zero where it rounded away (which
     /// also turns an overflow to infinity into the largest finite half).
@@ -10017,6 +10111,11 @@ impl<'a> Lower<'a> {
             return self.packed16(inst, op, guard);
         }
         match name {
+            "v_ldexp_f32" => {
+                let (value, exponent) = (f(self, 0)?, s(self, 1)?);
+                let result = self.ldexp_f32(value, exponent);
+                float(self, result)
+            }
             "v_mad_u64_u32" => {
                 // a * b + c, c and the result 64 bits wide; the carry out
                 // of the sum is this lane's bit of the mask it names.
@@ -15787,6 +15886,16 @@ mod tests {
             Some((0, false))
         );
         assert_eq!(image_store_data_slot(0b1000, 1, true), None);
+    }
+
+    #[test]
+    fn ldexp_f32_lowers_exact_ieee_scaling() {
+        // VOP3 0x288: v_ldexp_f32 v0, v1, v2.
+        let words = [
+            0xD400_0000 | (0x288 << 16),
+            0x101 | (0x102 << 9),
+        ];
+        lowers_valu(&words).unwrap_or_else(|e| panic!("V_LDEXP_F32: {e}"));
     }
 
     #[test]
