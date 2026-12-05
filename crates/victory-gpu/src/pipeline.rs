@@ -1053,8 +1053,34 @@ fn hand_out(
     iid: *const Iid,
     out: *mut This,
 ) -> HRESULT {
+    hand_out_inner(shaders, #[cfg(windows)] graphics, iid, out, true)
+}
+
+/// A pipeline returned by a deserialization method is real, but it is not
+/// the title's ordinary fallback creation following an unimplemented call.
+#[cfg(windows)]
+fn hand_out_deserialized(
+    shaders: Vec<Arc<Shader>>,
+    graphics: Option<Box<host::GraphicsState>>,
+    iid: *const Iid,
+    out: *mut This,
+) -> HRESULT {
+    hand_out_inner(shaders, graphics, iid, out, false)
+}
+
+fn hand_out_inner(
+    shaders: Vec<Arc<Shader>>,
+    #[cfg(windows)] graphics: Option<Box<host::GraphicsState>>,
+    iid: *const Iid,
+    out: *mut This,
+    ordinary: bool,
+) -> HRESULT {
     tracing::trace!(?shaders, "pipeline state");
-    crate::device::created_the_usual_way();
+    if ordinary {
+        crate::device::created_the_usual_way();
+    } else {
+        crate::device::created_deserialized_pipeline();
+    }
     #[cfg(windows)]
     let host = Arc::new(make::Pending::new(shaders.clone(), graphics));
     #[cfg(windows)]
@@ -1123,6 +1149,131 @@ pub(crate) extern "system" fn create_compute(
         iid,
         out,
     )
+}
+
+/// Rebuilds the DXBC/ACCC container the common shader path expects from
+/// the four blocks of a serialized FSPX compute pipeline (packet, hash,
+/// native code and metadata).
+fn fspx_compute_container(packet: &[u8], hash: &[u8], code: &[u8], metadata: &[u8]) -> Option<Vec<u8>> {
+    const HEADER: usize = 16;
+    const ENTRY: usize = 16;
+    const KINDS: [u32; 4] = [0, 1, 6, 7];
+    const MAX_PART: usize = 16 << 20;
+    if packet.len() < 0x1c
+        || hash.is_empty()
+        || code.is_empty()
+        || code.len() > MAX_PART
+        || code.len() % 4 != 0
+        || metadata.len() < 0x18
+        || metadata.len() > MAX_PART
+    {
+        return None;
+    }
+    let code_dwords = u32::from_le_bytes(metadata.get(8..12)?.try_into().ok()?);
+    if usize::try_from(code_dwords).ok()?.checked_mul(4)? != code.len() {
+        return None;
+    }
+    let parts: [&[u8]; 4] = [packet, hash, code, metadata];
+    let mut fspx = vec![0u8; HEADER + ENTRY * parts.len()];
+    fspx[0..4].copy_from_slice(b"FSPX");
+    fspx[4..8].copy_from_slice(&1u32.to_le_bytes());
+    fspx[8..12].copy_from_slice(&(parts.len() as u32).to_le_bytes());
+    for (i, (kind, data)) in KINDS.into_iter().zip(parts).enumerate() {
+        let offset = fspx.len().checked_add(15)? & !15;
+        fspx.resize(offset, 0);
+        let entry = HEADER + ENTRY * i;
+        fspx[entry..entry + 4].copy_from_slice(&kind.to_le_bytes());
+        fspx[entry + 4..entry + 8].copy_from_slice(&u32::try_from(offset).ok()?.to_le_bytes());
+        fspx[entry + 8..entry + 12].copy_from_slice(&u32::try_from(data.len()).ok()?.to_le_bytes());
+        fspx[entry + 12..entry + 16].copy_from_slice(&0u32.to_le_bytes());
+        fspx.extend_from_slice(data);
+    }
+    let fspx_len = u32::try_from(fspx.len()).ok()?;
+    fspx[12..16].copy_from_slice(&fspx_len.to_le_bytes());
+
+    // Container::parse accepts the DXBC envelope and selects the ACCC part
+    // for native_programs(); the native FSPX parser validates the body.
+    const DXBC_HEADER: usize = 0x20;
+    const PART_HEADER: usize = 8;
+    let total = DXBC_HEADER.checked_add(4)?.checked_add(PART_HEADER)?.checked_add(fspx.len())?;
+    let total_u32 = u32::try_from(total).ok()?;
+    let mut container = Vec::with_capacity(total);
+    container.extend_from_slice(b"DXBC");
+    container.extend_from_slice(&[0; 16]);
+    container.extend_from_slice(&1u16.to_le_bytes());
+    container.extend_from_slice(&0u16.to_le_bytes());
+    container.extend_from_slice(&total_u32.to_le_bytes());
+    container.extend_from_slice(&1u32.to_le_bytes());
+    container.extend_from_slice(&(DXBC_HEADER as u32 + 4).to_le_bytes());
+    container.extend_from_slice(b"ACCC");
+    container.extend_from_slice(&fspx_len.to_le_bytes());
+    container.extend_from_slice(&fspx);
+    Some(container)
+}
+
+/// Device method 0x218: deserialize a native FSPX compute pipeline. The
+/// description is a root-signature pointer followed by four (address, size)
+/// pairs: packet, hash, code and metadata. The title still gets a real
+/// pipeline object; malformed or unsupported descriptions fall back through
+/// the normal creation path rather than receiving a null/fake object.
+#[cfg(windows)]
+pub(crate) extern "system" fn create_compute_serialized(
+    _: This,
+    desc: *const u8,
+    iid: *const Iid,
+    out: *mut This,
+) -> HRESULT {
+    if desc.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: the title's description is read through the same guarded host
+    // memory reader used by the unknown-pipeline dump path.
+    unsafe { *out = std::ptr::null() };
+    let mut words = [0u8; 96];
+    if !crate::host::read_into(desc, &mut words) {
+        return E_INVALIDARG;
+    }
+    let read_u64 = |at: usize| -> Option<u64> {
+        Some(u64::from_le_bytes(words.get(at..at + 8)?.try_into().ok()?))
+    };
+    let read_part = |index: usize| -> Option<Vec<u8>> {
+        let at = 8usize.checked_add(index.checked_mul(16)?)?;
+        let address = read_u64(at)?;
+        let size = usize::try_from(read_u64(at + 8)?).ok()?;
+        if address == 0 || size == 0 || size > (16 << 20) {
+            return None;
+        }
+        let mut data = vec![0u8; size];
+        crate::host::read_into(address as *const u8, &mut data).then_some(data)
+    };
+    let (Some(packet), Some(hash), Some(code), Some(metadata)) =
+        (read_part(0), read_part(1), read_part(2), read_part(3))
+    else {
+        return E_INVALIDARG;
+    };
+    let Some(container) = fspx_compute_container(&packet, &hash, &code, &metadata) else {
+        return E_INVALIDARG;
+    };
+    let Ok(parsed) = victory_shader::Container::parse(&container) else {
+        return E_INVALIDARG;
+    };
+    let Some(part) = parsed.part(victory_shader::FourCC::ACCC) else {
+        return E_INVALIDARG;
+    };
+    let Ok(programs) = victory_shader::native_programs(part.data) else {
+        return E_INVALIDARG;
+    };
+    if programs.len() != 1 || programs[0].stage != victory_shader::HwStage::Cs {
+        return E_INVALIDARG;
+    }
+    let shader = shader("compute", &container);
+    tracing::info!(
+        code_bytes = code.len(),
+        metadata_bytes = metadata.len(),
+        shader = %shader.hash,
+        "deserialized native FSPX compute pipeline"
+    );
+    hand_out_deserialized(vec![shader], None, iid, out)
 }
 
 /// Device method 0x1f0: the plain compute description plus console
@@ -1351,6 +1502,24 @@ mod tests {
             &pipeline(q).shaders[1]
         ));
         assert_eq!(slot::<extern "system" fn(This) -> u32>(p, 0x10)(p), 0);
+    }
+
+    #[test]
+    fn serialized_fspx_compute_is_wrapped_as_an_accc_shader_container() {
+        let mut packet = vec![0u8; 0x1c];
+        packet[0x0c..0x12].copy_from_slice(&[1, 0, 1, 0, 1, 0]);
+        packet[0x12..0x14].copy_from_slice(&(1u16 << 4).to_le_bytes());
+        let hash = [0x5au8; 20];
+        let code = [0u8; 4];
+        let mut metadata = vec![0u8; 0x18];
+        metadata[0..4].copy_from_slice(&0x403u32.to_le_bytes());
+        metadata[8..12].copy_from_slice(&1u32.to_le_bytes());
+        let bytes = super::fspx_compute_container(&packet, &hash, &code, &metadata).unwrap();
+        let container = victory_shader::Container::parse(&bytes).unwrap();
+        let accc = container.part(victory_shader::FourCC::ACCC).unwrap();
+        let programs = victory_shader::native_programs(accc.data).unwrap();
+        assert_eq!(programs.len(), 1);
+        assert_eq!(programs[0].stage, victory_shader::HwStage::Cs);
     }
 
     /// The stream layout seen in titles' calls: root
