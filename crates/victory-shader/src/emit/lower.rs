@@ -15488,8 +15488,9 @@ mod tests {
             layout: vec![],
             used: vec![],
             io: StageIo::Cs(ComputeIo {
-                // Two user SGPRs, then the work-group info SGPR at s2.
-                rsrc2: (1 << 10) | (2 << 1),
+                // Two user SGPRs, thread-group info at s2, 512 bytes LDS
+                // so the test can make the synthesized value observable.
+                rsrc2: (1 << 15) | (1 << 10) | (2 << 1),
                 threads,
             }),
             code,
@@ -15515,17 +15516,15 @@ mod tests {
     fn thread_group_wave_count_is_synthesized_only_when_masked() {
         // s_and_b32 s3, s2, 0x3f; s2 is the work-group info SGPR.
         let mask = 0x8000_0000 | (0x00e << 23) | (3 << 16) | (255 << 8) | 2;
-        lowers_group_info(&[mask, 0x3f, S_ENDPGM], [96, 1, 1], false).unwrap();
+        // Move the result to v1 and write it to LDS so the input remains live.
+        let store = [0x7E02_0203, 0xD834_0000, 0x0000_0100, S_ENDPGM];
+        lowers_group_info(&[mask, 0x3f, store[0], store[1], store[2], store[3]], [96, 1, 1], false).unwrap();
         // 96 work-items / wave64 rounds up to two wavefronts.
-        lowers_group_info(&[mask, 0x3f, S_ENDPGM], [96, 1, 1], true).unwrap();
+        lowers_group_info(&[mask, 0x3f, store[0], store[1], store[2], store[3]], [96, 1, 1], true).unwrap();
 
         // Reads of bit 6 are not a wave-count query and must still be refused.
         assert!(matches!(
-            lowers_group_info(
-                &[mask, 0x40, S_ENDPGM],
-                [96, 1, 1],
-                false
-            ),
+            lowers_group_info(&[mask, 0x40, store[0], store[1], store[2], store[3]], [96, 1, 1], false),
             Err(crate::ShaderError::Unsupported {
                 what: "the thread-group info SGPR's non-count fields",
                 ..
@@ -15537,7 +15536,12 @@ mod tests {
     fn thread_group_wave_count_bfe_uses_the_low_six_bits() {
         // s_bfe_u32 s3, s2, 0x0006_0000; offset=0, width=6.
         let bfe = 0x8000_0000 | (0x027 << 23) | (3 << 16) | (255 << 8) | 2;
-        lowers_group_info(&[bfe, 0x0006_0000, S_ENDPGM], [65, 1, 1], false).unwrap();
+        lowers_group_info(
+            &[bfe, 0x0006_0000, 0x7E02_0203, 0xD834_0000, 0x0000_0100, S_ENDPGM],
+            [65, 1, 1],
+            false,
+        )
+        .unwrap();
     }
 
     /// Lowers a one-thread compute program that copies four root constants
