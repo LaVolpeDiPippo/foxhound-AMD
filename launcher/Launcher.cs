@@ -754,7 +754,7 @@ namespace Foxhound
                 new Opt("Performance", "pc_memory", "PC memory", false, "auto",
                     new string[] { "auto", "normal", "save" },
                     new string[] { "Auto (save on 16 GB PCs)", "Normal", "Save PC memory (experimental)" },
-                    "Auto selects Save PC memory on PCs with up to 16.5 GB of physical RAM; choose Normal to override it. Save PC memory makes the layer's views of the game's memory 1 MB apart instead of 4 MB, trims their unused ends, and reads without a shared lock (VICTORY_WINDOW_KB=1024, WINDOW_TAILS=1, LOOSE_READ=1 and STREAM_BOUND=1). It also backs the game's physical pages with a temporary file, so Windows can reclaim cold pages under RAM pressure, and reduces DirectStorage to 6 workers with a 96 MiB staging floor. This can trade some loading speed for lower RAM peaks and may cause disk activity while paging."),
+                    "Auto selects Save PC memory on PCs with up to 16.5 GB of physical RAM; choose Normal to override it. Save PC memory makes the layer's views of the game's memory 1 MB apart instead of 4 MB, trims their unused ends, and reads without a shared lock (VICTORY_WINDOW_KB=1024, WINDOW_TAILS=1, LOOSE_READ=1 and STREAM_BOUND=1). It also backs the game's physical pages with a temporary file, reduces DirectStorage to 6 workers with a 96 MiB staging floor, and returns cold working-set pages to Windows only when free physical RAM falls below 1.2 GB and no pipelines are being made. This can trade some loading speed for lower RAM peaks and may cause disk activity while paging."),
                 new Opt("Performance", "priority", "Process priority", true, "normal",
                     new string[] { "normal", "above", "high" },
                     new string[] { "Normal", "Above normal", "High" },
@@ -1191,6 +1191,9 @@ namespace Foxhound
                 env["VICTORY_FILE_PHYSICAL"] = "1";
                 env["VICTORY_DSTORAGE_WORKERS"] = "6";
                 env["VICTORY_DSTORAGE_STAGING_MB"] = "96";
+                env["VICTORY_TRIM"] = "1";
+                env["VICTORY_TRIM_MB"] = "1200";
+                env["VICTORY_TRIM_SET_MB"] = "0";
             }
             // Water without its tiled light (the two programs that leave black tiles on NVIDIA; named by the profile).
             if (s.Get("water", "light") == "nopatches" && profile.Loaded) env["VICTORY_WATER_LEAVE_OUT"] = "1";
