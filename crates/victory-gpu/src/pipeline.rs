@@ -1163,7 +1163,7 @@ fn fspx_compute_container(packet: &[u8], hash: &[u8], code: &[u8], metadata: &[u
         || hash.is_empty()
         || code.is_empty()
         || code.len() > MAX_PART
-        || code.len() % 4 != 0
+        || !code.len().is_multiple_of(4)
         || metadata.len() < 0x18
         || metadata.len() > MAX_PART
     {
