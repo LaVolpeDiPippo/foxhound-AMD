@@ -42,6 +42,17 @@ mod buffer_store_tests;
 
 type Why = &'static str;
 
+/// Position of one RGBA component in MIMG's compact store data operand.
+/// Enabled components are packed in ascending component order; d16 packs
+/// two of those 16-bit values into each VGPR (low half first).
+fn image_store_data_slot(dmask: u8, component: u8, d16: bool) -> Option<(u8, bool)> {
+    if component >= 4 || dmask & (1 << component) == 0 {
+        return None;
+    }
+    let slot = (dmask & ((1 << component) - 1)).count_ones() as u8;
+    Some((if d16 { slot / 2 } else { slot }, d16 && slot % 2 != 0))
+}
+
 /// How an interpolation evaluates an input channel.
 #[derive(Debug, Clone, Copy)]
 enum Eval {
@@ -13042,14 +13053,21 @@ impl<'a> Lower<'a> {
                 self.end_guarded(at, &[]);
                 return Ok(());
             }
-            let mut vals = Vec::new();
-            for k in 0..4u8 {
-                // d16: two f16 channels per VGPR, low half first.
-                let r = if *d16 { k / 2 } else { k };
-                let v = inst.read(Reg::V(reg + r)).ok_or("image store data")?;
+            let mut vals = Vec::with_capacity(4);
+            for channel in 0..4u8 {
+                // GFX10 compacts the enabled dmask channels into consecutive
+                // VGPRs. The image unit writes the whole texel: components
+                // omitted by dmask are zero, not preserved from the old texel.
+                let Some((slot, high_half)) = image_store_data_slot(*dmask, channel, *d16) else {
+                    vals.push(self.s.m.f32(0));
+                    continue;
+                };
+                let v = inst
+                    .read(Reg::V(reg + slot))
+                    .ok_or("image store data")?;
                 vals.push(if *d16 {
                     let mut x = self.i32_of(v)?;
-                    if k % 2 == 1 {
+                    if high_half {
                         let k16 = self.s.m.i32(16);
                         x = self.s.m.bin(self.cur, Bin::LShr, x, k16);
                     }
@@ -15640,6 +15658,21 @@ mod tests {
             0x101 | (0x102 << 9) | (0x103 << 18),
         ];
         lowers_valu(&words).unwrap_or_else(|e| panic!("V_MAD_U32_U16: {e}"));
+    }
+
+    #[test]
+    fn image_store_dmask_channels_are_expanded_in_compact_order() {
+        // dmask 0101 supplies red from v0 and blue from v1; green/alpha
+        // are zero-filled. d16 1011 packs R/G in v0 and A in v1.low.
+        assert_eq!(
+            (0..4).map(|c| image_store_data_slot(0b0101, c, false)).collect::<Vec<_>>(),
+            [Some((0, false)), None, Some((1, false)), None]
+        );
+        assert_eq!(
+            (0..4).map(|c| image_store_data_slot(0b1011, c, true)).collect::<Vec<_>>(),
+            [Some((0, false)), Some((0, true)), None, Some((1, false))]
+        );
+        assert_eq!(image_store_data_slot(0b1000, 3, true), Some((0, false)));
     }
 
     #[test]
