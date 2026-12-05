@@ -19,7 +19,11 @@ use crate::host::host;
 
 /// A stream's graphics state, owned (the title's stream lives only for the
 /// creation call). Subobjects the stream leaves out keep D3D12's defaults.
+#[derive(Clone)]
 pub(crate) struct GraphicsState {
+    /// DeserializeGraphicsPipelineStateX has no render-target formats; its PSO
+    /// is materialized against the actual target views at first draw.
+    pub(super) guessed: bool,
     pub(super) blend: D3D12_BLEND_DESC,
     pub(super) sample_mask: u32,
     pub(super) rasterizer: D3D12_RASTERIZER_DESC,
@@ -33,6 +37,67 @@ pub(crate) struct GraphicsState {
     pub(crate) targets: D3D12_RT_FORMAT_ARRAY,
     pub(super) depth_format: DXGI_FORMAT,
     pub(super) samples: DXGI_SAMPLE_DESC,
+}
+
+fn aco_blend(register: u32) -> Option<D3D12_RENDER_TARGET_BLEND_DESC> {
+    if register & (1 << 30) == 0 {
+        return Some(D3D12_RENDER_TARGET_BLEND_DESC {
+            SrcBlend: D3D12_BLEND_ONE,
+            DestBlend: D3D12_BLEND_ZERO,
+            BlendOp: D3D12_BLEND_OP_ADD,
+            SrcBlendAlpha: D3D12_BLEND_ONE,
+            DestBlendAlpha: D3D12_BLEND_ZERO,
+            BlendOpAlpha: D3D12_BLEND_OP_ADD,
+            LogicOp: D3D12_LOGIC_OP_NOOP,
+            RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
+            ..Default::default()
+        });
+    }
+    let factor = |f: u32| match f {
+        0..=10 | 13..=20 => Some(D3D12_BLEND((f + 1) as i32)),
+        _ => None,
+    };
+    let operation = |op: u32| [1, 2, 4, 5, 3].get(op as usize).copied();
+    let (src, op, dst) = (register & 0x1f, register >> 5 & 7, register >> 8 & 0x1f);
+    let (src_alpha, op_alpha, dst_alpha) = if register & (1 << 29) != 0 {
+        (register >> 16 & 0x1f, register >> 21 & 7, register >> 24 & 0x1f)
+    } else {
+        (src, op, dst)
+    };
+    Some(D3D12_RENDER_TARGET_BLEND_DESC {
+        BlendEnable: true.into(),
+        SrcBlend: factor(src)?,
+        DestBlend: factor(dst)?,
+        BlendOp: D3D12_BLEND_OP(operation(op)? as i32),
+        SrcBlendAlpha: factor(src_alpha)?,
+        DestBlendAlpha: factor(dst_alpha)?,
+        BlendOpAlpha: D3D12_BLEND_OP(operation(op_alpha)? as i32),
+        LogicOp: D3D12_LOGIC_OP_NOOP,
+        RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        ..Default::default()
+    })
+}
+
+fn aco_stencil_op(op: u32) -> D3D12_STENCIL_OP {
+    D3D12_STENCIL_OP(match op {
+        1 => 2,
+        3 | 4 => 3,
+        5 => 4,
+        6 => 5,
+        7 => 6,
+        8 => 7,
+        9 => 8,
+        _ => 1,
+    })
+}
+
+fn aco_stencil_face(ops: u32, compare: u32) -> D3D12_DEPTH_STENCILOP_DESC {
+    D3D12_DEPTH_STENCILOP_DESC {
+        StencilFailOp: aco_stencil_op(ops & 0xf),
+        StencilPassOp: aco_stencil_op(ops >> 4 & 0xf),
+        StencilDepthFailOp: aco_stencil_op(ops >> 8 & 0xf),
+        StencilFunc: D3D12_COMPARISON_FUNC((compare + 1) as i32),
+    }
 }
 
 impl Default for GraphicsState {
@@ -55,6 +120,7 @@ impl Default for GraphicsState {
             StencilFunc: D3D12_COMPARISON_FUNC_ALWAYS,
         };
         GraphicsState {
+            guessed: false,
             blend: D3D12_BLEND_DESC {
                 RenderTarget: [target; 8],
                 ..Default::default()
@@ -164,6 +230,101 @@ fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D1
 }
 
 impl GraphicsState {
+    /// Reconstructs render state from the first register-image pair of
+    /// DeserializeGraphicsPipelineStateX. Unknown layouts keep safe defaults.
+    pub(crate) fn from_aco_registers(image: &[u8]) -> Self {
+        let mut state = Self::default();
+        state.guessed = true;
+        state.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        // The native graphics path fetches vertices in its shader rather than using
+        // a fixed D3D12 input layout.
+        state.inputs.clear();
+        state.names.clear();
+        state.rasterizer.CullMode = D3D12_CULL_MODE_NONE;
+        state.depth.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+        let words = image.chunks_exact(4).map(|w| {
+            u32::from_le_bytes([w[0], w[1], w[2], w[3]])
+        }).collect::<Vec<_>>();
+        let at = match words.get(1).copied() {
+            Some(4) => 0xd0 / 4,
+            Some(6) => 0x124 / 4,
+            _ => return state,
+        };
+        let Some(blends) = words.get(at..at + 8) else { return state };
+        if words.get(at + 8) != Some(&u32::MAX) || blends.iter().any(|r| r >> 31 == 0) {
+            return state;
+        }
+        state.blend.IndependentBlendEnable = true.into();
+        for (i, &register) in blends.iter().enumerate() {
+            if let Some(blend) = aco_blend(register) {
+                state.blend.RenderTarget[i] = blend;
+            }
+        }
+        let reg = |back: usize| words.get(at.checked_sub(back / 4)?).copied();
+        let Some(mode) = reg(0x30) else { return state };
+        let depth = reg(0x18).unwrap_or(0);
+        let stencil = reg(0x14).unwrap_or(0);
+        let refmask = reg(0x10).unwrap_or(0);
+        let target_mask = reg(0x04).unwrap_or(u32::MAX);
+        state.rasterizer.CullMode = match mode & 3 {
+            1 => D3D12_CULL_MODE_FRONT,
+            2 => D3D12_CULL_MODE_BACK,
+            // D3D12 has no cull-both mode; no culling is conservative.
+            _ => D3D12_CULL_MODE_NONE,
+        };
+        state.rasterizer.FrontCounterClockwise = (mode & 4 == 0).into();
+        if mode & (1 << 11) != 0 {
+            let float = |back: usize| reg(back).map(f32::from_bits).unwrap_or(0.0);
+            state.rasterizer.DepthBias = float(0x1c) as i32;
+            state.rasterizer.DepthBiasClamp = float(0x24);
+            state.rasterizer.SlopeScaledDepthBias = float(0x20) / 16.0;
+        }
+        state.depth.DepthEnable = (depth & 2 != 0).into();
+        state.depth.DepthWriteMask = if depth & 4 != 0 {
+            D3D12_DEPTH_WRITE_MASK_ALL
+        } else {
+            D3D12_DEPTH_WRITE_MASK_ZERO
+        };
+        state.depth.DepthFunc = D3D12_COMPARISON_FUNC(((depth >> 4 & 7) + 1) as i32);
+        state.depth.StencilEnable = (depth & 1 != 0).into();
+        state.depth.StencilReadMask = (refmask >> 8) as u8;
+        state.depth.StencilWriteMask = (refmask >> 16) as u8;
+        let front = aco_stencil_face(stencil & 0xfff, depth >> 8 & 7);
+        let back = if depth & 0x80 != 0 {
+            aco_stencil_face(stencil >> 12 & 0xfff, depth >> 20 & 7)
+        } else {
+            front
+        };
+        state.depth.FrontFace = front;
+        state.depth.BackFace = back;
+        for (i, target) in state.blend.RenderTarget.iter_mut().enumerate() {
+            target.RenderTargetWriteMask = ((target_mask >> (4 * i)) & 0xf) as u8;
+        }
+        tracing::info!(
+            register_kind = words[1],
+            render_targets = 0,
+            cull = state.rasterizer.CullMode.0,
+            depth_enable = state.depth.DepthEnable.as_bool(),
+            depth_write = state.depth.DepthWriteMask == D3D12_DEPTH_WRITE_MASK_ALL,
+            stencil = state.depth.StencilEnable.as_bool(),
+            "inferred console graphics pipeline state; render-target formats deferred until first draw"
+        );
+        state
+    }
+
+    /// Completes a deserialized graphics state with the actual target formats bound by the draw.
+    pub(crate) fn with_target_formats(&self, formats: &[u32], depth_format: u32) -> Self {
+        let mut state = self.clone();
+        let count = formats.len().min(8);
+        state.targets.NumRenderTargets = count as u32;
+        state.targets.RTFormats = [DXGI_FORMAT_UNKNOWN; 8];
+        for (dst, &format) in state.targets.RTFormats.iter_mut().zip(formats.iter()).take(count) {
+            dst.0 = format as i32;
+        }
+        state.depth_format = DXGI_FORMAT(depth_format as i32);
+        state
+    }
+
     /// Whether the draws are a pass over the screen: no vertex input, no
     /// depth or stencil, a target. Such passes fill tables once; their shaders
     /// are few. (After Belobug/VIctory-Belobug-AMD 18e57db8.)
