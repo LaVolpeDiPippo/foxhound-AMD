@@ -805,12 +805,23 @@ fn host_barrier(list: &crate::host::HostList, b: &Barrier) -> Option<Barrier> {
             // (`HostList::transition`); subresources are not told apart.
             let wanted = crate::host::texture_state(b.last as u32);
             let (texture, before) = list.transition(b.first, wanted)?;
+            // The console permits states that are illegal for the host copy
+            // of a texture (for example UAV on a depth-only resource). Both
+            // sides must be reduced to the states the actual host resource
+            // can bind; otherwise Close() reports E_INVALIDARG for the
+            // recorded ResourceBarrier. Do not record a transition that
+            // becomes a no-op after that reduction.
+            let before_legal = crate::host::legal_state(texture, before);
+            let after_legal = crate::host::legal_state(texture, wanted);
+            if before_legal == after_legal {
+                return None;
+            }
             Some(Barrier {
                 kind: 0,
                 flags: 0,
                 first: texture.as_raw().cast_const().cast(),
-                second: 0xffff_ffff | (u64::from(before) << 32),
-                last: u64::from(crate::host::legal_state(texture, wanted)),
+                second: 0xffff_ffff | (u64::from(before_legal) << 32),
+                last: u64::from(after_legal),
             })
         }
         1 => Some(Barrier {
