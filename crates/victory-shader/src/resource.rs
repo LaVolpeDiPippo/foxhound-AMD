@@ -3437,7 +3437,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// Immediate sampler words the upscaler's compiler makes with a bit
     #[test]
     fn high_half_and_xor_proofs_reject_unsound_cases() {
         let layout = [param(Table, 0, 1), param(Constants, 1, 1)];
@@ -3511,6 +3510,7 @@ pub(crate) mod tests {
         }
     }
 
+    /// Immediate sampler words the upscaler's compiler makes with a bit
     #[test]
     fn sampler_words_from_bit_masks_and_wide_literals_are_constants() {
         let code: Vec<u8> = [
