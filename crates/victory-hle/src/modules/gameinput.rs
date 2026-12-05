@@ -300,7 +300,13 @@ pub(crate) fn mouse_moved(dx: i32, dy: i32) {
 fn mouse_stick(vx: f32, vy: f32, c: &Controls) -> (f32, f32) {
     let speed = vx.hypot(vy);
     let push = speed * c.sensitivity / c.full_at;
-    if push < 0.01 {
+    // The title's stick has a 0.2 dead zone. Feeding even tiny sensor noise
+    // straight into that zone used to jump to 0.2 as soon as the mouse moved
+    // at only 1% of full speed (about 12 counts/s by default), causing camera
+    // drift while the mouse was otherwise still. Keep a separate radial noise
+    // floor before overcoming the title's dead zone.
+    const NOISE_FLOOR: f32 = 0.04;
+    if push < NOISE_FLOOR {
         return (0.0, 0.0);
     }
     let shaped = if c.curve == 1.0 { push.min(1.0) } else { push.min(1.0).powf(c.curve) };
@@ -1962,7 +1968,9 @@ mod tests {
     fn the_mouse_moves_the_right_stick_past_the_dead_zone() {
         let c = Controls::default();
         assert_eq!(mouse_stick(0.0, 0.0, &c), (0.0, 0.0));
-        // Slow movement still gets past the title's dead zone.
+        // Very low-rate sensor noise must not engage the title's stick dead zone.
+        assert_eq!(mouse_stick(24.0, 0.0, &c), (0.0, 0.0));
+        // Meaningful slow movement still gets past the title's dead zone.
         let (x, y) = mouse_stick(60.0, 0.0, &c);
         assert!(x > c.deadzone && x < 0.3 && y == 0.0, "{x}");
         // Fast movement pushes it all the way; down on the mouse is down on the stick.
