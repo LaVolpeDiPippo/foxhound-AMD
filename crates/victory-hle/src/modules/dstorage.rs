@@ -851,9 +851,9 @@ pub(crate) mod stream_log {
     }
 
     /// The E line: what [`refused`] counted since the last one, with the
-    /// pipeline creation methods that are not implemented
-    /// (`victory_gpu::device::CREATIONS_REFUSED`) and the page mappings that
-    /// failed (`victory_gpu::queue::PAGE_MAPPINGS_REFUSED`), both counted on
+    /// graphics and compute deserializations rejected as malformed or
+    /// unsupported (`victory_gpu::device::CREATIONS_REFUSED`) and the page mappings
+    /// that failed (`victory_gpu::queue::PAGE_MAPPINGS_REFUSED`), all counted on
     /// the GPU side whether this log is on or not.
     fn refused_line() {
         static CREATIONS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
