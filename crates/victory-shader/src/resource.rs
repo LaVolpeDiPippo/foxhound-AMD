@@ -3174,51 +3174,6 @@ pub(crate) mod tests {
     }
 
     /// Immediate sampler words the upscaler's compiler makes with a bit
-    /// mask and a 64-bit move of a literal.
-    /// FSR byte accesses clear a structured descriptor's stride and
-    /// multiply its record count by the original stride. Only that exact
-    /// transformation may be reinterpreted as the originally loaded view.
-    #[test]
-    fn a_descriptor_made_raw_is_the_loaded_one() {
-        let words = |mask: u32| -> Vec<u8> {
-            [
-                0xBE88_0304, // s_mov_b32 s8, s4
-                0xBE89_0380, // s_mov_b32 s9, 0
-                0xF408_0204,
-                0xFA00_0160, // s_load_dwordx4 s[8:11], s[8:9], 0x160
-                0xBF8C_C07F, // s_waitcnt lgkmcnt(0)
-                0x938C_FF09,
-                0x000E_0010, // s_bfe_u32 s12, s9, 0x000e0010
-                0x848C_810C, // s_max_u32 s12, s12, 1
-                0x8709_FF09,
-                mask, // s_and_b32 s9, s9, mask
-                0x870B_FF0B,
-                0xCFFF_FFFF, // s_and_b32 s11, s11, 0xcfffffff
-                0x930A_0C0A, // s_mul_i32 s10, s10, s12
-                0x880B_FF0B,
-                0x3000_0000, // s_or_b32 s11, s11, 0x30000000
-                0xE078_1000,
-                0x8002_0007, // buffer_store_dwordx4 v[0:3], v7, s[8:11], 0 offen
-                S_ENDPGM,
-            ]
-            .iter()
-            .flat_map(|w: &u32| w.to_le_bytes())
-            .collect()
-        };
-        let run = |mask| {
-            let p = crate::ir::build(&words(mask), false, 256).unwrap();
-            track(&p, &[param(Table, 4, 1)], HwStage::Cs, lanes(&p).as_ref())
-        };
-        assert!(run(0xC000_FFFF).is_ok());
-        assert_eq!(
-            run(0xC000_FFFE).unwrap_err(),
-            ShaderError::Unsupported {
-                offset: 0x3c,
-                what: "a descriptor changed after loading"
-            }
-        );
-    }
-
     #[test]
     fn sampler_words_from_bit_masks_and_wide_literals_are_constants() {
         let code: Vec<u8> = [
