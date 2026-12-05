@@ -13203,7 +13203,14 @@ impl<'a> Lower<'a> {
             if *dmask == 0 {
                 return Ok(());
             }
-            let counter = *dmask == 1 && self.is_counter(src);
+            let is_counter = self.is_counter(src);
+            // Counter textures are scalar integer UAVs, not ordinary
+            // four-component texels. Keep their store contract one-channel;
+            // other image stores may expand the selected dmask channels.
+            if is_counter && *dmask != 1 {
+                return Err("a counter texture store of multiple channels");
+            }
+            let counter = *dmask == 1 && is_counter;
             let iu = self.s.m.undef(self.s.t.i32);
             let mut cs = vec![iu; 3];
             for (k, slot) in cs.iter_mut().enumerate().take(coords) {
@@ -15917,9 +15924,9 @@ mod tests {
 
     #[test]
     fn ldexp_f32_lowers_exact_ieee_scaling() {
-        // VOP3 0x288: v_ldexp_f32 v0, v1, v2.
+        // VOP3 0x362: v_ldexp_f32 v0, v1, v2.
         let words = [
-            0xD400_0000 | (0x288 << 16),
+            0xD400_0000 | (0x362 << 16),
             0x101 | (0x102 << 9),
         ];
         lowers_valu(&words).unwrap_or_else(|e| panic!("V_LDEXP_F32: {e}"));
