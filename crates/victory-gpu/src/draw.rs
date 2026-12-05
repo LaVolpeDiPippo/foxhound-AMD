@@ -2345,7 +2345,11 @@ impl State {
         if crate::pipeline::is_skipped(self.pipeline as This) {
             return None;
         }
-        let p = crate::pipeline::host_pipeline(self.pipeline as This)?;
+        let p = crate::pipeline::host_pipeline_for_targets(
+            self.pipeline as This,
+            &self.target_handles,
+            self.depth_handle,
+        )?;
         if p.compute || p.mesh != mesh {
             once!(mesh, "a draw or mesh dispatch with another kind of pipeline");
             return None;
