@@ -1161,6 +1161,23 @@ impl<'a> Tracer<'a> {
         )
     }
 
+    /// Whether the control-flow graph has any forward path from `from` to `to`.
+    /// Walk backwards through predecessors so loop back edges cannot create a
+    /// false forward ancestry.
+    fn can_reach(&self, from: usize, to: usize) -> bool {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut todo = vec![to];
+        while let Some(block) = todo.pop() {
+            if block == from {
+                return true;
+            }
+            if seen.insert(block) {
+                todo.extend(self.p.blocks[block].preds.iter().copied());
+            }
+        }
+        false
+    }
+
     /// Whether a lane reaching the access can enter the phi through edge `j`.
     /// Back edges are conservatively retained because their atoms may be from
     /// earlier loop iterations; wave-wide branches are never pruned per lane.
@@ -1172,6 +1189,13 @@ impl<'a> Tracer<'a> {
             return true;
         };
         if self.rpo[q] >= self.rpo[block] {
+            return true;
+        }
+        // A wave-wide branch on a path into this access makes the individual
+        // lane's reach insufficient to exclude the other incoming edge. Keep
+        // the proof conservative even when the immediate predecessor itself
+        // is only a jump block after that wave-wide decision.
+        if lanes.wide.iter().any(|&wide| self.can_reach(wide, q) && self.can_reach(wide, at.0)) {
             return true;
         }
         let mut known = vec![(lanes.reach[at.0], true), (lanes.reach[q], true)];
