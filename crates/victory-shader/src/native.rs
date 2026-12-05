@@ -581,33 +581,34 @@ pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
         expand_constants(&mut layout);
         constants_to_the_end(&mut layout, user_sgprs);
     }
-    if let Some(root_blob) = roots {
-        if let (Some(flags), Some(params_end)) = (root_signature_flags(root_blob), root_signature_dwords(root_blob)) {
-            let kinds = [
-                (ROOT_RESOURCE_HEAP_INDEXED, RootType::ResourceHeap, 252u8),
-                (ROOT_SAMPLER_HEAP_INDEXED, RootType::SamplerHeap, 254u8),
-            ];
-            let selected: Vec<_> = kinds.into_iter().filter(|(flag, _, _)| flags & flag != 0).collect();
-            if params_end.checked_add(selected.len() as u32) == Some(u32::from(user_sgprs)) {
-                let occupied = |d: u8| layout.iter().any(|p| {
-                    let d = u32::from(d);
-                    d >= u32::from(p.user_data) && d < u32::from(p.user_data) + p.sgprs
-                });
-                let start = u8::try_from(params_end).map_err(|_| Malformed("FSPX heap user-data index out of bounds"))?;
-                let positions: Vec<u8> = (0..selected.len())
-                    .map(|i| start.saturating_add(i as u8))
-                    .collect();
-                if positions.iter().all(|&d| !occupied(d)) {
-                    for (i, (_, root, slot)) in selected.into_iter().enumerate() {
-                        layout.push(RootParam {
-                            root,
-                            table_offset_dwords: 0,
-                            sgprs: 1,
-                            base_register: 0,
-                            user_data: positions[i],
-                            slot,
-                        });
-                    }
+    if let Some(root_blob) = roots
+        && let (Some(flags), Some(params_end)) =
+            (root_signature_flags(root_blob), root_signature_dwords(root_blob))
+    {
+        let kinds = [
+            (ROOT_RESOURCE_HEAP_INDEXED, RootType::ResourceHeap, 252u8),
+            (ROOT_SAMPLER_HEAP_INDEXED, RootType::SamplerHeap, 254u8),
+        ];
+        let selected: Vec<_> = kinds.into_iter().filter(|(flag, _, _)| flags & flag != 0).collect();
+        if params_end.checked_add(selected.len() as u32) == Some(u32::from(user_sgprs)) {
+            let occupied = |d: u8| layout.iter().any(|p| {
+                let d = u32::from(d);
+                d >= u32::from(p.user_data) && d < u32::from(p.user_data) + p.sgprs
+            });
+            let start = u8::try_from(params_end).map_err(|_| Malformed("FSPX heap user-data index out of bounds"))?;
+            let positions: Vec<u8> = (0..selected.len())
+                .map(|i| start.saturating_add(i as u8))
+                .collect();
+            if positions.iter().all(|&d| !occupied(d)) {
+                for (i, (_, root, slot)) in selected.into_iter().enumerate() {
+                    layout.push(RootParam {
+                        root,
+                        table_offset_dwords: 0,
+                        sgprs: 1,
+                        base_register: 0,
+                        user_data: positions[i],
+                        slot,
+                    });
                 }
             }
         }
