@@ -1107,19 +1107,7 @@ fn hand_out(
     iid: *const Iid,
     out: *mut This,
 ) -> HRESULT {
-    hand_out_inner(shaders, #[cfg(windows)] graphics, iid, out, true)
-}
-
-/// A pipeline returned by a deserialization method is real, but it is not
-/// the title's ordinary fallback creation following an unimplemented call.
-#[cfg(windows)]
-fn hand_out_deserialized(
-    shaders: Vec<Arc<Shader>>,
-    graphics: Option<Box<host::GraphicsState>>,
-    iid: *const Iid,
-    out: *mut This,
-) -> HRESULT {
-    hand_out_inner(shaders, graphics, iid, out, false)
+    hand_out_inner(shaders, #[cfg(windows)] graphics, iid, out)
 }
 
 fn hand_out_inner(
@@ -1127,14 +1115,8 @@ fn hand_out_inner(
     #[cfg(windows)] graphics: Option<Box<host::GraphicsState>>,
     iid: *const Iid,
     out: *mut This,
-    ordinary: bool,
 ) -> HRESULT {
     tracing::trace!(?shaders, "pipeline state");
-    if ordinary {
-        crate::device::created_the_usual_way();
-    } else {
-        crate::device::created_deserialized_pipeline();
-    }
     #[cfg(windows)]
     let host = Arc::new(make::Pending::new(shaders.clone(), graphics));
     #[cfg(windows)]
@@ -1333,7 +1315,7 @@ pub(crate) extern "system" fn create_compute_serialized(
         shader = %shader.hash,
         "deserialized native FSPX compute pipeline"
     );
-    hand_out_deserialized(vec![shader], None, iid, out)
+    hand_out(vec![shader], None, iid, out)
 }
 
 /// Device method 0x1c8: deserialize an ACO graphics pipeline. The
@@ -1468,7 +1450,7 @@ pub(crate) extern "system" fn create_graphics_serialized(
         root_signature = root.is_some(),
         "deserialized native ACO graphics pipeline; host PSO will be keyed by bound target formats"
     );
-    hand_out_deserialized(shaders, Some(Box::new(graphics)), iid, out)
+    hand_out(shaders, Some(Box::new(graphics)), iid, out)
 }
 
 /// Device method 0x1f0: the plain compute description plus console
