@@ -363,6 +363,12 @@ pub(crate) fn created_the_usual_way() {
     }
 }
 
+/// A successful deserialization is another creation path, not the ordinary
+/// fallback that the refused-method diagnostic is trying to count.
+pub(crate) fn created_deserialized_pipeline() {
+    REFUSED.set(false);
+}
+
 /// What is known of them since 2026-11-29 (diagnostics build, the lines below and
 /// `VICTORY_DUMP_UNKNOWN_PIPELINES`): both are called in the title's first seconds only, 0x1c8
 /// 16,384 times or more and 0x218 2,048 or more, never while a scene plays. 0x218's description
@@ -546,7 +552,7 @@ static FUNCTIONS: Table<160> = {
     f[57] = unknown_pipeline::<0x1c8> as *const (); // 0x1c8
     f[61] = descriptor::create_sampler_x as *const (); // 0x1e8
     f[62] = pipeline::create_compute_x as *const (); // 0x1f0
-    f[67] = unknown_pipeline::<0x218> as *const (); // 0x218
+    f[67] = pipeline::create_compute_serialized as *const (); // 0x218 DeserializeComputePipelineStateX
     f[69] = object::ignore as *const (); // 0x228 debug error filter
     f[70] = descriptor::create_placed_srv as *const (); // 0x230
     f[71] = descriptor::create_placed_uav as *const (); // 0x238
