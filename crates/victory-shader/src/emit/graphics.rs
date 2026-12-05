@@ -21,7 +21,7 @@
 
 use super::container::{SigElement, signature};
 use crate::ShaderError::{self, Malformed};
-use crate::dxbc::{self, FourCC, u32_at};
+use crate::dxbc::{FourCC, u32_at};
 use crate::gfx10::{Fields, Instruction, Operand};
 use crate::ir::{Inst, Program, Reg, Value};
 use crate::native::{
@@ -38,12 +38,6 @@ pub const MAGIC: &[u8] = b"FSPG";
 /// (both, 0 for none), the blob, its size in bytes, then this tag. Ours, not the console's. A
 /// reader that does not know it reads the input words and stops there, as before.
 const ROOT_TAG: &[u8; 4] = b"RTS0";
-
-pub(super) fn is_guessed(c: &dxbc::Container<'_>) -> bool {
-    c.part(FourCC::DXIL)
-        .or(c.part(FourCC::ACCC))
-        .is_some_and(|part| part.data.starts_with(MAGIC))
-}
 
 /// The root slot a vertex shader's vertex buffer table (s0/s1) is given: no title root parameter.
 pub const VERTEX_TABLE: u8 = 253;
@@ -123,7 +117,8 @@ pub fn container_with_root(
     parts.push((FourCC::ISG1, signature(&sigs.0, true)));
     parts.push((FourCC::OSG1, signature(&sigs.1, false)));
     let parts: Vec<(FourCC, &[u8])> = parts.iter().map(|(f, d)| (*f, &d[..])).collect();
-    Ok(dxbc::build(&parts))
+    let fourcc = FourCC::ACCC.0;
+    Ok(super::container::build(&[(&fourcc, part.as_slice())]))
 }
 
 /// The program of an `FSPG` part.
@@ -209,11 +204,6 @@ fn element(name: &str, index: u32, kind: u8, row: u32, mask: u8) -> SigElement {
     }
 }
 
-#[cfg(test)]
-fn infer(stage: HwStage, code: &[u8], meta: &[u8]) -> Result<(NativeProgram, Signatures), ShaderError> {
-    infer_with(stage, code, meta, None, None, None)
-}
-
 fn infer_with(
     stage: HwStage,
     code: &[u8],
@@ -239,7 +229,7 @@ fn infer_with(
         stage
     };
     let root_counts = root.and_then(crate::native::root_constant_counts);
-    let (mut layout, mut used) = metadata_resources(meta, RECORDS, |slot| {
+    let (mut layout, used) = metadata_resources(meta, RECORDS, |slot| {
         Ok(root_counts
             .as_ref()
             .and_then(|counts| counts.get(usize::from(slot)).copied().flatten())
