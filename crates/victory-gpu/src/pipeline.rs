@@ -240,17 +240,50 @@ impl Shader {
         self.translated
             .get_or_init(|| {
                 let done = translate(&self.container);
-                // `VICTORY_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
-                // translated (`.dxil`), by the hash crash reports name it with
-                if let Some(dir) = std::env::var_os("VICTORY_SHADER_SAVE") {
-                    let dir = std::path::PathBuf::from(dir);
-                    let _ = std::fs::create_dir_all(&dir);
+                // `VICTORY_SHADER_SAVE=<dir>`: every shader as the title gave it
+                // (`.cdxil`) and, when translated, as host code (`.dxil`).
+                // If only failed shaders are needed, the existing
+                // `VICTORY_DUMP_UNKNOWN_PIPELINES` directory is used below.
+                let save_all = std::env::var_os("VICTORY_SHADER_SAVE");
+                let failed_dir = if done.is_err() && save_all.is_none() {
+                    std::env::var_os("VICTORY_SHADER_FAILURE_DUMP")
+                        .or_else(|| std::env::var_os("VICTORY_DUMP_UNKNOWN_PIPELINES"))
+                        .map(std::path::PathBuf::from)
+                        .map(|dir| dir.join("failed-shaders"))
+                } else {
+                    None
+                };
+                if let Some(dir) = save_all.map(std::path::PathBuf::from).or(failed_dir) {
                     let stem = format!("{}.{}", self.hash, self.stage);
-                    let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &self.container);
-                    if let Ok(t) = &done
-                        && let Some(code) = t.dxil.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-                    {
-                        let _ = std::fs::write(dir.join(format!("{stem}.dxil")), code.as_slice());
+                    let saved = std::fs::create_dir_all(&dir).and_then(|()| {
+                        std::fs::write(dir.join(format!("{stem}.cdxil")), &self.container)?;
+                        if let Ok(t) = &done
+                            && let Some(code) = t.dxil.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                        {
+                            std::fs::write(dir.join(format!("{stem}.dxil")), code.as_slice())?;
+                        } else if let Err(error) = &done {
+                            std::fs::write(
+                                dir.join(format!("{stem}.txt")),
+                                format!("stage={}\\nhash={}\\nerror={}\\n", self.stage, self.hash, error),
+                            )?;
+                        }
+                        Ok::<_, std::io::Error>(())
+                    });
+                    match saved {
+                        Ok(()) if done.is_err() => tracing::info!(
+                            stage = self.stage,
+                            hash = %self.hash,
+                            directory = %dir.display(),
+                            "saved failed shader container for offline diagnostics"
+                        ),
+                        Err(error) => tracing::warn!(
+                            stage = self.stage,
+                            hash = %self.hash,
+                            error = %error,
+                            directory = %dir.display(),
+                            "could not save shader diagnostics"
+                        ),
+                        _ => {}
                     }
                 }
                 if let Ok(t) = &done {
