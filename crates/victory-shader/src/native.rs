@@ -431,6 +431,9 @@ pub struct UsedResource {
 /// The native programs in a `DXIL` part's data, or in an `ACCC` part's
 /// ([`fspx_program`]); empty for the PC layout.
 pub fn native_programs(part: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
+    if part.starts_with(b"FSPG") {
+        return Ok(vec![crate::emit::graphics::program(part)?]);
+    }
     if part.starts_with(b"FSPX") {
         return Ok(vec![fspx_program(part)?]);
     }
@@ -677,7 +680,7 @@ fn root_signature_dwords(blob: &[u8]) -> Option<u32> {
     root_signature_parameters(blob).map(|p| p.0)
 }
 
-fn root_constant_counts(blob: &[u8]) -> Option<Vec<Option<u32>>> {
+pub(crate) fn root_constant_counts(blob: &[u8]) -> Option<Vec<Option<u32>>> {
     root_signature_parameters(blob).map(|p| p.1)
 }
 
