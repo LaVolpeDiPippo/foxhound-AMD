@@ -555,9 +555,10 @@ pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
         let sgprs = match root {
             RootType::Table => 1,
             RootType::Descriptor => 2,
-            RootType::Constants => root_constant_counts(roots.unwrap_or_default())
+            RootType::Constants => roots
+                .and_then(root_constant_counts)
                 .and_then(|counts| counts.get(usize::from(u.slot)).copied().flatten())
-                .ok_or(Malformed("FSPX root signature does not size a constant parameter"))?,
+                .unwrap_or(1),
             // The code holds its words; no user data.
             RootType::ImmediateSampler => 0,
             _ => return Err(Malformed("an FSPX resource of an unknown root type")),
@@ -592,19 +593,20 @@ pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
                     let d = u32::from(d);
                     d >= u32::from(p.user_data) && d < u32::from(p.user_data) + p.sgprs
                 });
-                if selected.iter().all(|( _, _, _)| !occupied((params_end) as u8 + selected.iter().position(|v| v.2 == *v.2).unwrap_or(0) as u8)) {
+                let start = u8::try_from(params_end).map_err(|_| Malformed("FSPX heap user-data index out of bounds"))?;
+                let positions: Vec<u8> = (0..selected.len())
+                    .map(|i| start.saturating_add(i as u8))
+                    .collect();
+                if positions.iter().all(|&d| !occupied(d)) {
                     for (i, (_, root, slot)) in selected.into_iter().enumerate() {
-                        let user_data = u8::try_from(params_end + i as u32).map_err(|_| Malformed("FSPX heap user-data index out of bounds"))?;
-                        if !occupied(user_data) {
-                            layout.push(RootParam {
-                                root,
-                                table_offset_dwords: 0,
-                                sgprs: 1,
-                                base_register: 0,
-                                user_data,
-                                slot,
-                            });
-                        }
+                        layout.push(RootParam {
+                            root,
+                            table_offset_dwords: 0,
+                            sgprs: 1,
+                            base_register: 0,
+                            user_data: positions[i],
+                            slot,
+                        });
                     }
                 }
             }
