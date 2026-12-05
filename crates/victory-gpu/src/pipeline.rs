@@ -808,10 +808,13 @@ pub(crate) fn host_pipeline_for_targets<'a>(
     let variants = VARIANTS.get_or_init(|| Mutex::new(HashMap::new()));
     let variant = {
         let mut variants = variants.lock().unwrap_or_else(|e| e.into_inner());
-        variants
-            .entry(key)
-            .or_insert_with(|| make::guessed_variant(&p.host, &formats, depth_format).expect("guessed graphics state"))
-            .clone()
+        if let Some(pending) = variants.get(&key) {
+            pending.clone()
+        } else {
+            let pending = make::guessed_variant(&p.host, &formats, depth_format)?;
+            variants.insert(key, pending.clone());
+            pending
+        }
     };
     // The global variant map owns the Arc for the process lifetime. This
     // queues it on the existing worker and applies the ordinary frame wait
