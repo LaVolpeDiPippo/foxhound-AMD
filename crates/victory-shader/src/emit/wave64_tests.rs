@@ -815,6 +815,38 @@ fn a_scalar_and_of_a_joined_mask_or_number_is_made_for_the_whole_dword() {
     );
 }
 
+/// A scalar add of a mask that reaches outside EXEC still operates on the
+/// complete scalar dword, not a ballot of the lanes currently active.
+#[test]
+fn a_scalar_add_of_a_joined_mask_or_number_is_made_for_the_whole_dword() {
+    scalar_join_cases(
+        &[
+            0x3402_0082, // v_lshlrev_b32 v1, 2, v0
+            0x7D88_0000, // v_cmp_gt_u32 vcc_lo, s0, v0
+            0xBE86_036A, // s_mov_b32 s6, vcc_lo
+            0xBF06_8001, // s_cmp_eq_u32 s1, 0
+            0xBF85_0001, // s_cbranch_scc1 past the number
+            0xBE86_0302, // s_mov_b32 s6, s2
+            0x7D88_0088, // v_cmp_gt_u32 vcc_lo, 8, v0
+            0xBE8D_3C6A, // s_and_saveexec_b32 s13, vcc_lo
+            0x8007_8106, // s_add_u32 s7, s6, 1
+            0xBEFE_030D, // s_mov_b32 exec_lo, s13
+            0x7E04_0207, // v_mov_b32 v2, s7
+            0xE070_1000,
+            0x8002_0201, // buffer_store_dword v2, v1, s[8:11], 0 offen
+        ],
+        "the ADD of the joined dword",
+        |below, keep, number| {
+            let joined = if keep == 0 {
+                lanes_below(below)
+            } else {
+                number
+            };
+            joined.wrapping_add(1)
+        },
+    );
+}
+
 /// A 32-lane console wave. `if (t < s0) { ... SCC = (s1 == 7) }` and a branch on SCC after
 /// the join: the skip brings the SCC of `s_and_saveexec` ("some lane is left") along
 /// (as a shadow-tracing program of a title does). On the console
