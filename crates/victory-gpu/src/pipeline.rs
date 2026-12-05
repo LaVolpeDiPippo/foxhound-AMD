@@ -769,6 +769,58 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     make::ready(&pipeline(this).host)
 }
 
+/// The host pipeline for a draw, creating a format-specific PSO when
+/// the title's 0x1c8 deserializer omitted render-target formats.
+#[cfg(windows)]
+pub(crate) fn host_pipeline_for_targets<'a>(
+    this: This,
+    target_handles: &[u64],
+    depth_handle: u64,
+) -> Option<&'a host::HostPipeline> {
+    if this.is_null() {
+        return None;
+    }
+    let p = pipeline(this);
+    let graphics = p.host.graphics.as_deref()?;
+    if !graphics.guessed {
+        return make::ready(&p.host);
+    }
+
+    let formats: Vec<u32> = target_handles
+        .iter()
+        .filter_map(|&handle| {
+            crate::descriptor::rtv_record(handle)
+                .and_then(|record| record.desc())
+                .map(|desc| desc.Format.0 as u32)
+        })
+        .collect();
+    let depth_format = crate::descriptor::dsv_record(depth_handle)
+        .and_then(|record| record.depth_desc())
+        .map_or(0, |desc| desc.Format.0 as u32);
+    if formats.is_empty() && depth_format == 0 {
+        return None;
+    }
+
+    static VARIANTS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    let key = format!("{}:{formats:?}:{depth_format:#x}", p.host.key());
+    let variants = VARIANTS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(&address) = variants.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        // SAFETY: entries point to HostPipelines leaked below and live for the process.
+        return Some(unsafe { &*(address as *const host::HostPipeline) });
+    }
+
+    let made = make::guessed_variant(&p.host, &formats, depth_format)?;
+    let address = Box::into_raw(Box::new(made)) as usize;
+    let address = {
+        let mut variants = variants.lock().unwrap_or_else(|e| e.into_inner());
+        *variants.entry(key).or_insert(address)
+    };
+    // SAFETY: the winning pointer is leaked for the process lifetime. A
+    // racing loser is also intentionally leaked rather than invalidating a
+    // reference already returned by another draw thread.
+    Some(unsafe { &*(address as *const host::HostPipeline) })
+}
+
 /// Whether one of the containers of the title pipeline `this` is one `f`
 /// picks (false for none bound). Known at the call, before any host
 /// pipeline is made.
