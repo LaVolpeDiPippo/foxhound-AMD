@@ -176,6 +176,19 @@ struct RootSignature {
     blob: Vec<u8>,
 }
 
+/// The serialized root-signature blob owned by one of this proxy's root objects.
+///
+/// The console's serialized pipeline descriptions carry the root-signature
+/// interface pointer, not a copy of the blob. Reuse the exact bytes that were
+/// serialized when the root object was created.
+pub(crate) fn blob_of(this: This) -> Option<Vec<u8>> {
+    if this.is_null() {
+        return None;
+    }
+    // SAFETY: this is an ID3D12RootSignature object handed out by this module.
+    Some(unsafe { &*this.cast::<RootSignature>() }.blob.clone())
+}
+
 /// Device method.
 pub(crate) extern "system" fn create(
     _: This,
