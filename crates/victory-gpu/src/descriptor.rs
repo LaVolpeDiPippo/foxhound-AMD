@@ -1001,7 +1001,7 @@ pub(crate) fn lent_heap() -> Option<usize> {
                 .then_some((h, heap.desc.count))
         })
         .collect();
-    candidates.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+    candidates.sort_unstable_by_key(|candidate| std::cmp::Reverse(candidate.1));
     let candidate_count = candidates.len();
     for (id, count) in candidates {
         // Unlike inspecting OnceLock::get(), this call also initializes the
