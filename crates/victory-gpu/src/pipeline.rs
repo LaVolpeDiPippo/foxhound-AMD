@@ -1334,6 +1334,141 @@ pub(crate) extern "system" fn create_compute_serialized(
     hand_out_deserialized(vec![shader], None, iid, out)
 }
 
+/// Device method 0x1c8: deserialize an ACO graphics pipeline. The
+/// register image provides blend/depth/raster state; the native VS/PS code
+/// and metadata are turned into ordinary FSPG containers so the normal
+/// translator and root-binding machinery can be reused. Render-target
+/// formats are intentionally deferred until State::prepare_for sees the
+/// actual bound RTV/DSV handles.
+#[cfg(windows)]
+pub(crate) extern "system" fn create_graphics_serialized(
+    _: This,
+    desc: *const u8,
+    iid: *const Iid,
+    out: *mut This,
+) -> HRESULT {
+    use victory_shader::{Container, FourCC, HwStage};
+
+    if desc.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: the title passes a 0x108-byte native graphics description.
+    unsafe { *out = std::ptr::null() };
+    let mut words = [0u8; 0x108];
+    if !crate::host::read_into(desc, &mut words) {
+        return E_INVALIDARG;
+    }
+    let read_u64 = |at: usize| -> Option<u64> {
+        Some(u64::from_le_bytes(words.get(at..at + 8)?.try_into().ok()?))
+    };
+    let read_pair = |index: usize| -> Option<Vec<u8>> {
+        let at = 8usize.checked_add(index.checked_mul(16)?)?;
+        let address = read_u64(at)?;
+        let size = usize::try_from(read_u64(at + 8)?).ok()?;
+        if address == 0 || size == 0 || size > (4 << 20) {
+            return None;
+        }
+        let mut bytes = vec![0u8; size];
+        crate::host::read_into(address as *const u8, &mut bytes).then_some(bytes)
+    };
+
+    let root_handle = read_u64(0).unwrap_or(0);
+    let root = if root_handle == 0 {
+        None
+    } else {
+        crate::root::blob_of(root_handle as This)
+    };
+    if root_handle != 0 && root.is_none() {
+        tracing::warn!(root = format_args!("{root_handle:#x}"), "serialized graphics pipeline refers to an unknown root-signature object");
+        return E_INVALIDARG;
+    }
+
+    let Some(registers) = read_pair(0) else { return E_INVALIDARG };
+    let kind = u32::from_le_bytes(registers.get(4..8).unwrap_or(&[0; 4]).try_into().unwrap());
+    let blend_at = match kind {
+        4 => 0xd0,
+        6 => 0x124,
+        _ => return E_INVALIDARG,
+    };
+    if registers.len() < blend_at + 36
+        || u32::from_le_bytes(registers[blend_at + 32..blend_at + 36].try_into().unwrap()) != u32::MAX
+        || registers[blend_at..blend_at + 32]
+            .chunks_exact(4)
+            .any(|w| u32::from_le_bytes(w.try_into().unwrap()) >> 31 == 0)
+    {
+        tracing::warn!(kind, "serialized graphics pipeline has an unsupported ACO register image");
+        return E_INVALIDARG;
+    }
+
+    // Pair 1 is the console input-layout description. These graphics
+    // shaders fetch their vertex streams themselves, so the register image
+    // and shader code determine the host input signature.
+    let pixel = match (read_pair(2), read_pair(3)) {
+        (Some(code), Some(meta)) => {
+            let bytes = victory_shader::emit::graphics::container_with_root(
+                HwStage::Ps, &code, &meta,
+                victory_shader::emit::graphics::ps_input_ena(&registers),
+                victory_shader::emit::graphics::ps_user_sgprs(&registers),
+                root.as_deref(),
+            );
+            match bytes {
+                Ok(bytes) => Some(shader("pixel", &bytes)),
+                Err(error) => {
+                    tracing::warn!(error = %error, "serialized native pixel shader could not be reconstructed");
+                    return E_INVALIDARG;
+                }
+            }
+        }
+        (None, None) => None,
+        _ => return E_INVALIDARG,
+    };
+
+    // The usual vertex program is pair 4/5. Some NGG graphics PSOs carry
+    // the primitive-exporting geometry program in pair 6/7 instead.
+    let (vertex_code, vertex_meta) = match (read_pair(4), read_pair(5)) {
+        (Some(code), Some(meta)) => (code, meta),
+        (None, None) => match (read_pair(6), read_pair(7)) {
+            (Some(code), Some(meta)) => (code, meta),
+            _ => return E_INVALIDARG,
+        },
+        _ => return E_INVALIDARG,
+    };
+    let vertex_container = match victory_shader::emit::graphics::container_with_root(
+        HwStage::Vs, &vertex_code, &vertex_meta, None, None, root.as_deref(),
+    ) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            tracing::warn!(error = %error, "serialized native vertex/mesh shader could not be reconstructed");
+            return E_INVALIDARG;
+        }
+    };
+    let parsed = match Container::parse(&vertex_container) {
+        Ok(container) => container,
+        Err(_) => return E_INVALIDARG,
+    };
+    let stage = parsed
+        .part(FourCC::ACCC)
+        .and_then(|part| victory_shader::native_programs(part.data).ok())
+        .and_then(|programs| programs.into_iter().next())
+        .map_or("vertex", |program| if program.stage == HwStage::Ms { "mesh" } else { "vertex" });
+    let vertex = shader(stage, &vertex_container);
+    let mut shaders = vec![vertex];
+    if let Some(pixel) = pixel {
+        shaders.push(pixel);
+    }
+
+    let graphics = host::GraphicsState::from_aco_registers(&registers);
+    tracing::info!(
+        register_kind = kind,
+        vertex_bytes = vertex_code.len(),
+        vertex_metadata_bytes = vertex_meta.len(),
+        pixel = shaders.iter().any(|s| s.stage == "pixel"),
+        root_signature = root.is_some(),
+        "deserialized native ACO graphics pipeline; host PSO will be keyed by bound target formats"
+    );
+    hand_out_deserialized(shaders, Some(Box::new(graphics)), iid, out)
+}
+
 /// Device method 0x1f0: the plain compute description plus console
 /// extensions `(desc, extension count, extensions, iid, out)`.
 /// shortcut: the extensions (console shader settings) are ignored, as is
