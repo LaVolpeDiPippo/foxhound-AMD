@@ -113,12 +113,16 @@ pub fn container_with_root(
         part.extend(size.to_le_bytes());
         part.extend(ROOT_TAG);
     }
-    let mut parts: Vec<(FourCC, Vec<u8>)> = vec![(FourCC::ACCC, part)];
-    parts.push((FourCC::ISG1, signature(&sigs.0, true)));
-    parts.push((FourCC::OSG1, signature(&sigs.1, false)));
-    let parts: Vec<(FourCC, &[u8])> = parts.iter().map(|(f, d)| (*f, &d[..])).collect();
-    let fourcc = FourCC::ACCC.0;
-    Ok(super::container::build(&[(&fourcc, part.as_slice())]))
+    let input = signature(&sigs.0, true);
+    let output = signature(&sigs.1, false);
+    let accc = FourCC::ACCC.0;
+    let isg1 = FourCC::ISG1.0;
+    let osg1 = FourCC::OSG1.0;
+    Ok(super::container::build(&[
+        (&accc, part.as_slice()),
+        (&isg1, input.as_slice()),
+        (&osg1, output.as_slice()),
+    ]))
 }
 
 /// The program of an `FSPG` part.
