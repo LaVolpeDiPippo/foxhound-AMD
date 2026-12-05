@@ -38,6 +38,10 @@ const QUERY_GET_VERSIONS: u64 = 4;
 const OVERRIDE_VERSION: u64 = 5;
 const QUERY_GET_PROVIDER_VERSION: u64 = 6;
 const CREATE_UPSCALE: u64 = 0x0001_0000;
+/// `ffxCreateContextDescUpscaleVersion` (FSR Upscaling 4.0.3+).
+const CREATE_UPSCALE_VERSION: u64 = 0x0001_000b;
+/// `FFX_UPSCALER_VERSION` from the SDK whose upscaler API this integration targets (4.1.2).
+const UPSCALER_VERSION: u32 = (4 << 22) | (1 << 12) | 2;
 const DISPATCH_UPSCALE: u64 = 0x0001_0001;
 
 #[repr(C)]
@@ -47,6 +51,13 @@ struct CreateUpscale {
     max_render: [u32; 2],
     max_output: [u32; 2],
     message: *const c_void,
+}
+
+/// The API version must be the first extension linked from `CreateUpscale`'s header.
+#[repr(C)]
+struct CreateUpscaleVersion {
+    header: Header,
+    version: u32,
 }
 
 #[repr(C)]
@@ -102,6 +113,7 @@ struct DispatchUpscale {
 }
 
 const _: () = assert!(size_of::<CreateUpscale>() == 0x30);
+const _: () = assert!(size_of::<CreateUpscaleVersion>() == 0x18);
 const _: () = assert!(size_of::<DispatchUpscale>() == 0x1b0);
 const _: () = assert!(std::mem::offset_of!(DispatchUpscale, jitter) == 0x168);
 const _: () = assert!(std::mem::offset_of!(DispatchUpscale, near) == 0x19c);
@@ -365,9 +377,14 @@ fn context_for<'a>(ffx: &Ffx, s: &'a mut State, device: &ID3D12Device, title_con
         }
         // The output's size bounds the render size the title may ask for.
         let max_render = [camera.output[0].max(camera.render[0]), camera.output[1].max(camera.render[1])];
-        let mut version = OverrideVersion { header: Header::new(OVERRIDE_VERSION), id: ffx.provider.0 };
+        let mut provider = OverrideVersion { header: Header::new(OVERRIDE_VERSION), id: ffx.provider.0 };
         let mut backend = CreateBackend { header: Header::new(CREATE_BACKEND_DX12), device: device.as_raw() };
-        backend.header.next = &raw mut version.header;
+        backend.header.next = &raw mut provider.header;
+        let mut api_version = CreateUpscaleVersion {
+            header: Header::new(CREATE_UPSCALE_VERSION),
+            version: UPSCALER_VERSION,
+        };
+        api_version.header.next = &raw mut backend.header;
         let mut create = CreateUpscale {
             header: Header::new(CREATE_UPSCALE),
             // The title's flags, less AMD's debug checking (bit 7) and debug visualisation
@@ -378,7 +395,7 @@ fn context_for<'a>(ffx: &Ffx, s: &'a mut State, device: &ID3D12Device, title_con
             max_output: camera.output,
             message: std::ptr::null(),
         };
-        create.header.next = &raw mut backend.header;
+        create.header.next = &raw mut api_version.header;
         let mut context: Box<Context> = Box::new(std::ptr::null_mut());
         // SAFETY: a creation chain that lives through the call (the API keeps
         // nothing of it past creation for the upscaler).
