@@ -1340,6 +1340,20 @@ pub(crate) extern "system" fn create_graphics_serialized(
     iid: *const Iid,
     out: *mut This,
 ) -> HRESULT {
+    // The ACO register image and graphics signatures are still inferred. Keep
+    // this experimental path off until every title vertex form is supported;
+    // E_INVALIDARG lets the title use its ordinary graphics-pipeline path.
+    if !std::env::var_os("VICTORY_ACO_GRAPHICS").is_some_and(|value| value == "1") {
+        static SAID_DISABLED: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if !SAID_DISABLED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::info!(
+                "native ACO graphics deserialization disabled; the title may use its ordinary pipeline path (VICTORY_ACO_GRAPHICS=1 enables it)"
+            );
+        }
+        return E_INVALIDARG;
+    }
+
     use victory_shader::{Container, FourCC, HwStage};
 
     if desc.is_null() || out.is_null() {
