@@ -68,10 +68,10 @@ fn aco_blend(register: u32) -> Option<D3D12_RENDER_TARGET_BLEND_DESC> {
         BlendEnable: true.into(),
         SrcBlend: factor(src)?,
         DestBlend: factor(dst)?,
-        BlendOp: D3D12_BLEND_OP(operation(op)? as i32),
+        BlendOp: D3D12_BLEND_OP(operation(op)?),
         SrcBlendAlpha: factor(src_alpha)?,
         DestBlendAlpha: factor(dst_alpha)?,
-        BlendOpAlpha: D3D12_BLEND_OP(operation(op_alpha)? as i32),
+        BlendOpAlpha: D3D12_BLEND_OP(operation(op_alpha)?),
         LogicOp: D3D12_LOGIC_OP_NOOP,
         RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
         ..Default::default()
@@ -233,9 +233,11 @@ impl GraphicsState {
     /// Reconstructs render state from the first register-image pair of
     /// DeserializeGraphicsPipelineStateX. Unknown layouts keep safe defaults.
     pub(crate) fn from_aco_registers(image: &[u8]) -> Self {
-        let mut state = Self::default();
-        state.guessed = true;
-        state.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        let mut state = Self {
+            guessed: true,
+            topology: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+            ..Self::default()
+        };
         // The native graphics path fetches vertices in its shader rather than using
         // a fixed D3D12 input layout.
         state.inputs.clear();
