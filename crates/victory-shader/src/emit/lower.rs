@@ -11958,6 +11958,15 @@ impl<'a> Lower<'a> {
                 let n = self.bits(c, 31, a);
                 self.s.m.bin(c, Bin::Add, n, b)
             }
+            "v_mad_u32_u16" => {
+                // D.u32 = S0.u16 * S1.u16 + S2.u32.
+                let (a, b, d) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
+                let mask = k(self, 0xFFFF);
+                let a = self.s.m.bin(c, Bin::And, a, mask);
+                let b = self.s.m.bin(c, Bin::And, b, mask);
+                let product = self.s.m.bin(c, Bin::Mul, a, b);
+                self.s.m.bin(c, Bin::Add, product, d)
+            }
             "v_mad_u32_u24" | "v_mad_i32_i24" => {
                 let (a, b, d) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
                 let (sh, op) = (
@@ -15493,6 +15502,16 @@ mod tests {
         // host to invalidate its cached view of a buffer.
         assert!(lowers(&[0xE1C4_0000, 0, S_ENDPGM], 0).is_ok(), "buffer_gl0_inv");
         assert!(lowers(&[0xE1C8_0000, 0, S_ENDPGM], 0).is_ok(), "buffer_gl1_inv");
+    }
+
+    #[test]
+    fn unsigned_16_bit_multiply_add_lowers() {
+        // VOP3 0x373: v_mad_u32_u16 v0, v1, v2, v3.
+        let words = [
+            0xD400_0000 | (0x373 << 16),
+            0x101 | (0x102 << 9) | (0x103 << 18),
+        ];
+        lowers_valu(&words).unwrap_or_else(|e| panic!("V_MAD_U32_U16: {e}"));
     }
 
     #[test]
