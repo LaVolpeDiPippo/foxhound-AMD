@@ -7619,6 +7619,30 @@ impl<'a> Lower<'a> {
                     self.set(scc, Val::Bit(s));
                     Ok(())
                 }
+                "s_bfm_b64" => {
+                    // D.u64 = ((1ULL << (S0 & 63)) - 1) << (S1 & 63).
+                    let (width, offset) = (src32(self, 0)?, src32(self, 1)?);
+                    let k63 = self.s.m.i32(63);
+                    let width = self.s.m.bin(c, Bin::And, width, k63);
+                    let offset = self.s.m.bin(c, Bin::And, offset, k63);
+                    let i64t = self.s.m.int(64);
+                    self.s.flags |= flags::INT64;
+                    let one = self.s.m.int_const(i64t, 1);
+                    let width = self.s.m.cast(c, Cast::ZExt, width, i64t);
+                    let offset = self.s.m.cast(c, Cast::ZExt, offset, i64t);
+                    let mask = self.s.m.bin(c, Bin::Shl, one, width);
+                    let mask = self.s.m.bin(c, Bin::Sub, mask, one);
+                    let mask = self.s.m.bin(c, Bin::Shl, mask, offset);
+                    let low = self.s.m.cast(c, Cast::Trunc, mask, self.s.t.i32);
+                    let k32 = self.s.m.int_const(i64t, 32);
+                    let upper = self.s.m.bin(c, Bin::LShr, mask, k32);
+                    let high = self.s.m.cast(c, Cast::Trunc, upper, self.s.t.i32);
+                    self.set(lo, Val::I32(low));
+                    self.set(hi, Val::I32(high));
+                    let s = nonzero(self, low, high);
+                    self.set(scc, Val::Bit(s));
+                    Ok(())
+                }
                 "s_lshl_b64" | "s_lshr_b64" | "s_ashr_i64" => {
                     let (a, b) = (half(self, 0, 0)?, half(self, 0, 1)?);
                     let n = src32(self, 1)?;
@@ -15420,6 +15444,16 @@ mod tests {
             vec![buffer],
         )
         .map(|_| ())
+    }
+
+    #[test]
+    fn scalar_bitfield_mask_lowers_both_halves() {
+        // SOP2 0x25: S_BFM_B64 s[12:13], s0, s1.
+        let bfm = 0x8000_0000 | (0x25 << 23) | (12 << 16) | (1 << 8);
+        lowers_valu(&[bfm, 0x7E00_020C])
+            .unwrap_or_else(|e| panic!("low half: {e}"));
+        lowers_valu(&[bfm, 0x7E00_020D])
+            .unwrap_or_else(|e| panic!("high half: {e}"));
     }
 
     #[test]
