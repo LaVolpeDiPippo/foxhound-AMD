@@ -671,6 +671,7 @@ fn infer_with(
             (ins, outs),
         )
     };
+    normalize_root_user_data(stage, &mut layout)?;
     Ok((NativeProgram { stage, wave64, vgprs, layout, used, io, code: code.to_vec() }, sigs))
 }
 
@@ -1195,5 +1196,63 @@ fn barycentric_entry_vgprs(p: &Program) -> Vec<u8> {
         }
     }
     out
+}
+
+/// Converts the absolute SGPR numbers carried by FSPG mesh metadata to
+/// the zero-based user-data indices consumed by the resource tracer.
+/// Mesh/merged stages reserve s0..s7 for system values; the tracer adds
+/// that prefix through HwStage::user_sgpr(), so it must be removed exactly
+/// once when the FSPG layout is decoded.
+fn normalize_root_user_data(stage: HwStage, layout: &mut [RootParam]) -> Result<(), ShaderError> {
+    if stage != HwStage::Ms {
+        return Ok(());
+    }
+    for param in layout {
+        param.user_data = param
+            .user_data
+            .checked_sub(8)
+            .ok_or(Malformed("mesh root parameter overlaps system SGPRs"))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root(user_data: u8, slot: u8) -> RootParam {
+        RootParam {
+            root: RootType::Table,
+            table_offset_dwords: 0,
+            sgprs: 1,
+            base_register: 0,
+            user_data,
+            slot,
+        }
+    }
+
+    #[test]
+    fn mesh_metadata_sgprs_become_user_data_indices_once() {
+        let mut layout = [root(8, 0), root(9, 1), root(13, 5)];
+        normalize_root_user_data(HwStage::Ms, &mut layout).unwrap();
+        assert_eq!(
+            layout.iter().map(|p| p.user_data).collect::<Vec<_>>(),
+            [0, 1, 5]
+        );
+
+        // Other stages' metadata is already relative to their user-data base.
+        let mut vertex = [root(8, 0)];
+        normalize_root_user_data(HwStage::Vs, &mut vertex).unwrap();
+        assert_eq!(vertex[0].user_data, 8);
+    }
+
+    #[test]
+    fn mesh_metadata_cannot_claim_a_system_sgpr_as_root_data() {
+        let mut layout = [root(7, 0)];
+        assert!(matches!(
+            normalize_root_user_data(HwStage::Ms, &mut layout),
+            Err(ShaderError::Malformed("mesh root parameter overlaps system SGPRs"))
+        ));
+    }
 }
 
