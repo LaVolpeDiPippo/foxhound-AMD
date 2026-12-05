@@ -1338,6 +1338,60 @@ mod tests {
         }
     }
 
+    #[test]
+    fn aco_register_image_recovers_the_console_fixed_graphics_state() {
+        let mut words = vec![0u32; 0x180 / 4];
+        words[1] = 4;
+        let at = 0xd0 / 4;
+        words[at..at + 8].copy_from_slice(&[
+            0xe501_0504,
+            0x8000_0000, 0x8000_0000, 0x8000_0000,
+            0x8000_0000, 0x8000_0000, 0x8000_0000, 0xe001_0161,
+        ]);
+        words[at + 8] = u32::MAX;
+        // Cull back, depth and stencil on, GREATER_EQUAL, front/back EQUAL
+        // with REPLACE on pass; mask 0xff/0x80; target 0 and 7 all channels,
+        // target 1 red; polygon bias 29 and slope scale 1.0.
+        words[at - 12] = 0x0020_1a42;
+        words[at - 6] = 0x0020_02e7;
+        words[at - 5] = 0x0003_0030;
+        words[at - 4] = 0x0180_ff00;
+        words[at - 3] = 0x0180_ff00;
+        words[at - 1] = 0xf000_001f;
+        words[at - 9] = 0.003f32.to_bits();
+        words[at - 8] = 16.0f32.to_bits();
+        words[at - 7] = 29.0f32.to_bits();
+        let image: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+
+        let g = GraphicsState::from_aco_registers(&image);
+        assert!(g.guessed);
+        assert_eq!(g.topology, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE);
+        assert_eq!(g.targets.NumRenderTargets, 0);
+        assert_eq!(g.rasterizer.CullMode, D3D12_CULL_MODE_BACK);
+        assert!(g.rasterizer.FrontCounterClockwise.as_bool());
+        assert_eq!(
+            (g.rasterizer.DepthBias, g.rasterizer.SlopeScaledDepthBias, g.rasterizer.DepthBiasClamp),
+            (29, 1.0, 0.003),
+        );
+        assert!(g.depth.DepthEnable.as_bool());
+        assert_eq!(g.depth.DepthWriteMask, D3D12_DEPTH_WRITE_MASK_ALL);
+        assert_eq!(g.depth.DepthFunc, D3D12_COMPARISON_FUNC_GREATER_EQUAL);
+        assert!(g.depth.StencilEnable.as_bool());
+        assert_eq!((g.depth.StencilReadMask, g.depth.StencilWriteMask), (0xff, 0x80));
+        assert_eq!(g.depth.FrontFace.StencilPassOp, D3D12_STENCIL_OP_REPLACE);
+        assert_eq!(g.depth.FrontFace.StencilFunc, D3D12_COMPARISON_FUNC_EQUAL);
+        assert_eq!(g.depth.BackFace, g.depth.FrontFace);
+        let blend = g.blend.RenderTarget[0];
+        assert!(blend.BlendEnable.as_bool());
+        assert_eq!(blend.SrcBlend, D3D12_BLEND_SRC_ALPHA);
+        assert_eq!(blend.DestBlend, D3D12_BLEND_INV_SRC_ALPHA);
+        assert_eq!(blend.BlendOp, D3D12_BLEND_OP_ADD);
+        assert_eq!(blend.SrcBlendAlpha, D3D12_BLEND_ONE);
+        assert_eq!(blend.DestBlendAlpha, D3D12_BLEND_INV_SRC_ALPHA);
+        assert_eq!(g.blend.RenderTarget[1].RenderTargetWriteMask, 1);
+        assert_eq!(g.blend.RenderTarget[7].RenderTargetWriteMask, 0xf);
+    }
+
     /// A mesh pipeline made once is loaded from the library the next time,
     /// not compiled again (a stream without a topology never loads).
     #[test]
