@@ -2137,6 +2137,7 @@ impl<'a> Lower<'a> {
                     || n.starts_with("v_mbcnt")
                     || matches!(n, "v_readlane_b32" | "v_writelane_b32")
                     || matches!(&i.fields, Fields::Valu(v) if v.dpp.is_some())
+                    || matches!(n, "ds_append" | "ds_consume")
                     || reads_mask_as_data(x.st, i)
             }) || lane_constant_masks(x.st)
                 // (a branch the wave takes together asks the wave)
@@ -2159,6 +2160,7 @@ impl<'a> Lower<'a> {
                         || matches!(n, "v_readlane_b32" | "v_writelane_b32")
                         || n.starts_with("ds_permute")
                         || n.starts_with("ds_bpermute")
+                        || matches!(n, "ds_append" | "ds_consume")
                         || reads_mask_as_data(x.st, i)
                 }) || lane_constant_masks(x.st)
                     || !x.st.wide.is_empty();
@@ -6910,6 +6912,15 @@ impl<'a> Lower<'a> {
             Some(Operand::Vector { reg, .. }) => Some(*reg),
             _ => None,
         };
+        if matches!(name, "ds_append" | "ds_consume") {
+            return self.ds_append_consume(
+                inst,
+                dst_reg.ok_or("an LDS append/consume result")?,
+                offset,
+                guard,
+                name == "ds_consume",
+            );
+        }
         if name == "ds_swizzle_b32" {
             // Bit 15 set: each lane of a quad picks a lane of it; else lanes
             // of each group of 32 combine their index with and/or/xor masks.
@@ -7287,6 +7298,102 @@ impl<'a> Lower<'a> {
         if let Some(reg) = dst_reg {
             self.write(inst, Reg::V(reg), r, None);
         }
+        Ok(())
+    }
+
+    /// LDS form of DS_APPEND/DS_CONSUME: one atomic counter update per
+    /// console wave, by its first active lane. The old counter value is
+    /// broadcast to every active lane. On wave64 titles running as host
+    /// wave32s, the two halves exchange their active counts and the result.
+    fn ds_append_consume(
+        &mut self,
+        inst: &Inst,
+        dst: u8,
+        offset: u32,
+        guard: Option<V>,
+        consume: bool,
+    ) -> Result<(), Why> {
+        if self.s.lds_dwords == 0 {
+            return Err("LDS the program does not allocate");
+        }
+        if offset & 3 != 0 {
+            return Err("an unaligned LDS append/consume counter");
+        }
+        let limit = if lds_bounds() {
+            self.s.title_lds_dwords
+        } else {
+            0
+        };
+        if limit != 0 && offset / 4 >= limit {
+            let zero = self.s.m.i32(0);
+            self.write(inst, Reg::V(dst), zero, guard);
+            return Ok(());
+        }
+
+        self.cross_lane(false)?;
+        let c = self.cur;
+        let i32t = self.s.t.i32;
+        let enabled = guard.unwrap_or_else(|| self.s.m.bool(true));
+        let four = self.s.m.named_struct("dx.types.fouri32", vec![i32t; 4]);
+        let ballot = self.s.op(c, "waveActiveBallot", Attr::NoUnwind, four, 116, &[enabled]);
+        self.s.flags |= flags::WAVE_OPS;
+        let lo = self.s.m.extract(c, ballot, 0);
+        let hi = self.s.m.extract(c, ballot, 1);
+        let low_count = self.bits(c, 31, lo);
+        let high_count = self.bits(c, 31, hi);
+        let count = self.s.m.bin(c, Bin::Add, low_count, high_count);
+
+        // A console wave64 split across host waves of 32 has one count and
+        // one first-active-lane value in each half. Exchange both before the
+        // atomic, without letting a divergent EXEC guard bypass the meeting.
+        let (count, first) = if self.exchange.as_ref().is_some_and(|(_, small, _)| !small) {
+            let lane = self.console_lane();
+            let (local_first, _) = self.first_live_lane(lane, guard);
+            let (lower_count, upper_count) = self.exchange_halves(self.cur, count);
+            let (lower_first, upper_first) = self.exchange_halves(self.cur, local_first);
+            let c = self.cur;
+            let has_lower = self.s.m.cmp(c, pred::NE, lower_count, self.s.m.i32(0));
+            (
+                self.s.m.bin(c, Bin::Add, lower_count, upper_count),
+                self.s.m.select(c, has_lower, lower_first, upper_first),
+            )
+        } else {
+            let lane = self.console_lane();
+            let (first, _) = self.first_live_lane(lane, guard);
+            (count, first)
+        };
+
+        let c = self.cur;
+        let zero = self.s.m.i32(0);
+        let any = self.s.m.cmp(c, pred::NE, count, zero);
+        let lane = self.console_lane();
+        let is_first = self.s.m.cmp(c, pred::EQ, lane, first);
+        let leader = self.s.m.bin(c, Bin::And, any, is_first);
+        let index = self.s.m.i32(offset / 4);
+        let lds = self.s.lds();
+        let ptr = self.s.m.element(c, lds, index);
+        let delta = if consume {
+            self.s.m.bin(c, Bin::Sub, zero, count)
+        } else {
+            count
+        };
+        let at = self.begin_guarded(Some(leader));
+        let previous = self.s.m.atomic(self.cur, Rmw::Add, ptr, delta);
+        let previous = self.end_guarded(at, &[(previous, zero)])[0];
+
+        let result = if self.exchange.as_ref().is_some_and(|(_, small, _)| !small) {
+            // Exactly one half has the leader. Exchange a presence bit as
+            // well as the old value: zero is a valid counter value.
+            let has = self.s.m.cast(self.cur, Cast::ZExt, leader, i32t);
+            let (lower_has, upper_has) = self.exchange_halves(self.cur, has);
+            let (lower_old, upper_old) = self.exchange_halves(self.cur, previous);
+            let c = self.cur;
+            let lower = self.s.m.cmp(c, pred::NE, lower_has, zero);
+            self.s.m.select(c, lower, lower_old, upper_old)
+        } else {
+            self.read_lane(previous, first)
+        };
+        self.write(inst, Reg::V(dst), result, guard);
         Ok(())
     }
 
