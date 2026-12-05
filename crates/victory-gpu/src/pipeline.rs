@@ -264,7 +264,7 @@ impl Shader {
                         } else if let Err(error) = &done {
                             std::fs::write(
                                 dir.join(format!("{stem}.txt")),
-                                format!("stage={}\\nhash={}\\nerror={}\\n", self.stage, self.hash, error),
+                                format!("stage={}\nhash={}\nerror={}\n", self.stage, self.hash, error),
                             )?;
                         }
                         Ok::<_, std::io::Error>(())
